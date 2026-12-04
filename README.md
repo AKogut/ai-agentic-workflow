@@ -36,7 +36,7 @@
 - **Runs** in a local Claude Code session on my subscription: no server, no API key, no cloud runner.
 - **Decides in code.** 38 bash and jq scripts hold every rule and every action, covered by 500+ policy checks in CI.
 - **Asks first.** Every merge, PR, push, issue change and workflow run needs my approval, except one narrow tier of patches I chose to leave unattended.
-- **Works in parallel.** A fixer agent per task and a reviewer per change, started by a saved workflow from the planner's output, never by the model's own choice.
+- **Works as a team.** One main agent hands the reading to others in parallel: a doctor per red workflow, a reviewer per upgrade, a fixer per PR or task, and a reviewer for every change, as a planner in code decides.
 
 ## Why
 
@@ -104,26 +104,33 @@ kogut also takes on two kinds of its own issues without a label: critical and hi
 
 ## Agents in parallel
 
-`/kogut tasks` works on several repositories at once without letting agents step on each other or act on their own.
+`/kogut` is one main agent that hands the reading to a team of agents running in parallel, without letting them step on each other or act on their own.
 
 ```mermaid
 flowchart LR
-  plan["task-plan.sh<br/>one writer per repository,<br/>plans beside it, a cap in all"]
-  wf["kogut-tasks workflow<br/>checks the plan again"]
-  subgraph agents["Background agents · permissionMode: dontAsk"]
+  plan["agent-plan.sh<br/>who gets what, in code"]
+  wf["kogut-agents workflow<br/>checks the plan again,<br/>a few agents at once"]
+  subgraph agents["Agents · permissionMode: dontAsk"]
     direction TB
-    f1["kogut-fixer · repo A · task"] --> r1["kogut-reviewer<br/>reads the diff"]
-    f2["kogut-fixer · repo B · build"] --> r2["kogut-reviewer<br/>reads the diff"]
-    f3["kogut-fixer · repo A · plan"]
+    d["kogut-ci-doctor<br/>one per red workflow"]
+    u["kogut-upgrade-reviewer<br/>one per major or shared update"]
+    f["kogut-fixer<br/>follow-ups, tasks, features"] --> r["kogut-reviewer<br/>reads each diff"]
   end
-  main["Main session<br/>dry runs, every diff with<br/>the reviewer's findings"]
+  main["kogut, the main session<br/>merges, retries, dry runs,<br/>reports"]
   owner(["I approve each call"])
   plan --> wf --> agents --> main --> owner
 ```
 
-- **The planner decides, in code.** [`task-plan.jq`](scripts/task-plan.jq) starts at most one piece of work that writes per repository, because two writers would fight over a lockfile and a base. A feature's plan only writes text, so it runs beside them. Held repositories wait, and `policy.parallel_agents` caps the total.
-- **A saved workflow starts the agents.** [`kogut-tasks.js`](.claude/workflows/kogut-tasks.js) takes the planner's output as its input and refuses anything else, including two writers in one repository. It pipelines a [`kogut-fixer`](.claude/agents/kogut-fixer.md) per entry into a [`kogut-reviewer`](.claude/agents/kogut-reviewer.md) per change, so each review starts as soon as its fixer is done.
-- **Agents prepare, they never act.** Both roles run with `permissionMode: dontAsk`, so a call that needs my approval is refused, not asked. The reviewer is read-only and reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
+| Agent | Takes on | Gives back | Can edit |
+|---|---|---|---|
+| [`kogut-ci-doctor`](.claude/agents/kogut-ci-doctor.md) | a red workflow on a default branch | the cause, the evidence, the smallest fix, whether a retry helps | no |
+| [`kogut-upgrade-reviewer`](.claude/agents/kogut-upgrade-reviewer.md) | a major, majors split across PRs, or one update in several repositories | the breaking changes, and per PR `merge` or `owner` with what is affected | no |
+| [`kogut-fixer`](.claude/agents/kogut-fixer.md) | a kogut PR that is red, has my review or conflicts; a task; a feature | a change in a worktree, a comment, an answer or a plan | its own worktree |
+| [`kogut-reviewer`](.claude/agents/kogut-reviewer.md) | each change a fixer left | what would make me reject it | no |
+
+- **The planner decides, in code.** [`agent-plan.jq`](scripts/agent-plan.jq) gives every red workflow a doctor and every major or shared update a reviewer. Fixers get at most one piece of work that writes per repository, because two writers would fight over a lockfile and a base, and `policy.parallel_agents` caps them per run. Held repositories wait.
+- **A saved workflow starts the agents.** [`kogut-agents.js`](.claude/workflows/kogut-agents.js) takes the plan as its input, checks every entry again, and runs at most a few agents at once. Each review starts as soon as its fixer is done.
+- **Agents prepare, they never act.** Every role runs with `permissionMode: dontAsk`, so a call that needs my approval is refused, not asked. Only the fixer edits, in its own worktree, and the reviewer reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
 - **One session acts.** The main session shows me every title and diff together with the reviewer's findings, then runs the real calls, each one approved.
 - **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/agents/` or `.claude/workflows/` is refused before anything leaves the machine.
 
@@ -186,7 +193,7 @@ Requires [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an
 
 | Command | What it does |
 |---|---|
-| `/kogut` | Analyses every repository, merges what is ready, updates the kogut issues, posts to Discord and prints the report |
+| `/kogut` | Hands the reading to its agents, merges what is ready, follows up its own PRs, takes on the issues I labelled, updates the kogut issues, posts to Discord and prints the report |
 | `/kogut flakemetry` | Does the same for one repository |
 | `/kogut analyze` | Prints the report in the terminal only |
 | `/kogut fix flakemetry <what>` | Opens one fix as a pull request from `kogut-agent[bot]` |
@@ -204,8 +211,8 @@ kogut() { (cd ~/GitHub/ai-agentic-workflow && claude "/kogut $*"); }
 ```
 .claude/
   skills/kogut/SKILL.md       the procedure /kogut follows: the judgement half
-  agents/                     kogut-fixer and kogut-reviewer, the roles that run in parallel
-  workflows/kogut-tasks.js    starts a fixer per planned task and a reviewer per change
+  agents/                     ci-doctor, upgrade-reviewer, fixer and reviewer, run in parallel
+  workflows/kogut-agents.js   runs the planned agents, a few at once, a reviewer per change
   settings.json               what the model may run, must ask for, never runs
 scripts/                      the deterministic half: collection, policy and every action
 tests/run.sh                  policy tests against fixed snapshots, with the clock pinned
@@ -216,7 +223,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 |---|---|
 | Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq) |
 | Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
-| Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`task-plan.sh`](scripts/task-plan.sh), [`task-plan.jq`](scripts/task-plan.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq) |
+| Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |
 | Reports | [`notify.sh`](scripts/notify.sh), [`digest.sh`](scripts/digest.sh), [`digest.jq`](scripts/digest.jq), [`summary.jq`](scripts/summary.jq), [`progress.sh`](scripts/progress.sh), [`progress.jq`](scripts/progress.jq) |
 | Operations | [`daily.sh`](scripts/daily.sh), [`digest-schedule.sh`](scripts/digest-schedule.sh), [`hold.sh`](scripts/hold.sh), [`app.sh`](scripts/app.sh), [`lib.sh`](scripts/lib.sh), [`repo.sh`](scripts/repo.sh), [`failed-log.sh`](scripts/failed-log.sh) |
@@ -267,6 +274,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
 - [x] **Reading as the App:** an opt-in that takes my login, and its admin bypass, out of every read
 - [x] **Refreshing its own PRs:** a kogut PR in conflict gets the base merged in, by a commit the branch fast-forwards to
 - [x] **Agents in parallel:** a fixer per task and a reviewer per change, started by a saved workflow, preparing only, with every write approved from one session
+- [x] **One agent, a team behind it:** the sweep hands red workflows to doctors, upgrades to reviewers, and follow-ups and labelled tasks to fixers, all planned in code
 
 </details>
 

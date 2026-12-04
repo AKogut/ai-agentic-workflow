@@ -1,0 +1,62 @@
+def rank:
+  if .role == "ci-doctor" then 0
+  elif .role == "upgrade-reviewer" then 1
+  elif .lane == "follow-up" then 2
+  elif .lane == "task" and (.auto | not) then 3
+  elif .lane == "feature" then 4
+  else 5 end;
+
+def order: sort_by(rank, .repo // "", .number // 0, .key // "");
+
+def doctors($r):
+  [(.ci_failing // [])[] | select(.latest_run.id != null)
+    | {role: "ci-doctor", repo: $r, workflow: .name, path, run: .latest_run.id, url: .latest_run.url,
+       cause: (.cause.kind // "unknown"), writes: false}];
+
+def majors($r; $shared):
+  [(.dependabot_prs // [])[]
+    | select(.semver == "major" and (.ready_to_merge or (.belongs_with // []) != []))
+    | select(.bump == null or ((.bump.package + "@" + .bump.to) | IN($shared[]) | not))]
+  | group_by([.number] + (.belongs_with // []) | min)
+  | map({role: "upgrade-reviewer", key: "\($r)#\(map(.number) | min)", package: null, to: null,
+         prs: map({repo: $r, number, url}), writes: false});
+
+def fixers($r; $mode):
+  (if $mode == "sweep" then
+     [(.kogut_prs // [])[] | select(.needs | IN("fix-ci", "answer", "refresh"))
+       | {role: "fixer", lane: "follow-up", repo: $r, number, url, needs, auto: false, writes: true}]
+   else [] end)
+  + (if $mode == "analyze" then [] else
+       [(.tasks // [])[] | select(.needs == "start")
+         | {role: "fixer", lane: "task", repo: $r, number, url, needs, auto, writes: true}]
+       + [(.features // [])[] | select(.needs | IN("plan", "build"))
+         | {role: "fixer", lane: "feature", repo: $r, number, url, needs, auto: false, writes: (.needs == "build")}]
+     end);
+
+.mode as $mode | .holds as $holds | .busy as $busy | .limit as $limit
+| [(.shared_updates // [])[] | "\(.package)@\(.to)"] as $shared
+| [.repos[] | select(.error | not)] as $repos
+| (if $mode == "tasks" then [] else
+     [(.shared_updates // [])[]
+       | {role: "upgrade-reviewer", key: "\(.package)@\(.to)", package, to, writes: false}
+         + ([.prs[] | select($holds[.repo] | not) | {repo, number, url}] as $free
+            | if $free == [] then {prs: [.prs[] | {repo, number, url}], why: "on hold"} else {prs: $free, why: null} end)]
+     + [$repos[] | .name as $r | (doctors($r) + majors($r; $shared))[]
+         | . + {why: (if $holds[$r] then "on hold" else null end)}]
+   end) as $readers
+| [$repos[] | .name as $r | fixers($r; $mode) | select(. != [])
+    | if $holds[$r] then map(. + {why: "on hold"})[]
+      else
+        (map(select(.writes | not)) | map(. + {why: null})[]),
+        (map(select(.writes)) | sort_by(rank, .number)
+          | if . == [] then empty
+            elif ($busy[$r] // []) != [] then map(. + {why: "a fix is in progress: \($busy[$r] | join(", "))"})[]
+            else (.[0] + {why: null}), (.[1:][] | . + {why: "one writer per repository"}) end)
+      end] as $fixers
+| ([$fixers[] | select(.why == null)] | order) as $free
+| {
+    run: (([$readers[] | select(.why == null)] + $free[:$limit]) | order | map(del(.why, .auto))),
+    waiting: (($free[$limit:] | map(. + {why: "over the limit of \($limit) per run"}))
+      + [$readers[], $fixers[] | select(.why != null)] | map(del(.auto))),
+    limit: $limit
+  }
