@@ -1039,8 +1039,8 @@ plan_of() {
           def f($n; $needs): {number: $n, url: "u\($n)", needs: $needs};
           '"$1" | jq -c -f scripts/task-plan.jq
 }
-check "one piece of work per repository, oldest first" \
-  '([.run[] | [.repo, .number]] == [["a", 1]]) and ([.waiting[] | [.number, .why]] == [[2, "one piece of work per repository"]])' \
+check "one writer per repository, oldest first" \
+  '([.run[] | [.repo, .number]] == [["a", 1]]) and ([.waiting[] | [.number, .why]] == [[2, "one writer per repository"]])' \
   "$(plan_of '{repos: [repo("a"; [t(2), t(1)]; [])], holds: {}, busy: {}, limit: 3}')"
 check "several repositories run at once" '[.run[].repo] == ["a", "b"] and .waiting == []' \
   "$(plan_of '{repos: [repo("a"; [t(1)]; []), repo("b"; [t(2)]; [])], holds: {}, busy: {}, limit: 3}')"
@@ -1060,6 +1060,21 @@ check "a feature that needs a plan or may build counts, one waiting for the owne
   "$(plan_of '{repos: [repo("a"; []; [f(1; "plan")]), repo("b"; []; [f(2; "build")]), repo("c"; []; [f(3; "owner"), f(4; "in-progress"), f(5; "unauthorized"), f(6; "not-enabled")])], holds: {}, busy: {}, limit: 3}')"
 check "a task that needs nothing, or a repository that could not be read, gives no work" '.run == [] and .waiting == []' \
   "$(plan_of '{repos: [repo("a"; [t(1) + {needs: "owner"}, t(2) + {needs: "in-progress"}, t(3) + {needs: "unauthorized"}]; []), {name: "b", error: "boom"}], holds: {}, busy: {}, limit: 3}')"
+check "each entry says whether it writes: a task and a build do, a plan does not" \
+  '[.run[] | [.lane, .needs, .writes]] == [["task", "start", true], ["feature", "plan", false], ["feature", "build", true]]' \
+  "$(plan_of '{repos: [repo("a"; [t(1)]; []), repo("b"; []; [f(2; "plan")]), repo("c"; []; [f(3; "build")])], holds: {}, busy: {}, limit: 3}')"
+check "a plan runs beside a writer in the same repository, and a second writer waits" \
+  '([.run[].number] == [1, 2]) and ([.waiting[] | [.number, .why]] == [[3, "one writer per repository"]])' \
+  "$(plan_of '{repos: [repo("a"; [t(1)]; [f(2; "plan"), f(3; "build")])], holds: {}, busy: {}, limit: 3}')"
+check "a fix in progress holds back the writers, not a plan" \
+  '([.run[].number] == [2]) and ([.waiting[] | [.number, .why]] == [[1, "a fix is in progress: my-fix"]])' \
+  "$(plan_of '{repos: [repo("a"; [t(1)]; [f(2; "plan")])], holds: {}, busy: {a: ["my-fix"]}, limit: 3}')"
+check "a plan waits while its repository is on hold" \
+  '.run == [] and ([.waiting[] | [.number, .why]] == [[2, "on hold"]])' \
+  "$(plan_of '{repos: [repo("a"; []; [f(2; "plan")])], holds: {a: "on hold since x"}, busy: {}, limit: 3}')"
+check "plans count towards the limit" \
+  '([.run[].number] == [1, 2]) and ([.waiting[] | [.number, .why]] == [[3, "over the limit of 2 at once"]])' \
+  "$(plan_of '{repos: [repo("a"; []; [f(1; "plan"), f(2; "plan"), f(3; "plan")])], holds: {}, busy: {}, limit: 2}')"
 check "the config sets a limit" '.policy.parallel_agents > 0 and (.policy.feature.repos | length) > 0' "$(cat kogut.config.json)"
 
 echo
@@ -1480,6 +1495,16 @@ unstage
 mkdir -p "$stage_dir/repo/app/.claude"
 echo '{}' >"$stage_dir/repo/app/.claude/settings.json"
 check "and one in a subdirectory" 'contains("the fix changes app/.claude/settings.json")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/.claude/agents"
+echo x >"$stage_dir/repo/.claude/agents/kogut-fixer.md"
+check "so is one that adds an agent, which names its own tools" \
+  'contains("the fix changes .claude/agents/kogut-fixer.md: what an agent may run is the owner'"'"'s to set, by hand")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/app/.claude/workflows"
+echo x >"$stage_dir/repo/app/.claude/workflows/kogut-tasks.js"
+check "and one that adds a workflow, which says which agents start" \
+  'contains("the fix changes app/.claude/workflows/kogut-tasks.js")' "$(staged)"
 unstage
 mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
@@ -2156,6 +2181,53 @@ check "outside git, a relative path is next to kogut's own folder" \
 check "every watched repository's clone is given relative to kogut's own" \
   'all(.repos[]; .path == "." or (.path | test("^\\.\\./[a-z0-9-]+$")))' "$(cat kogut.config.json)"
 rm -rf "$lc_dir"
+
+echo
+echo "agents in parallel"
+diff_dir="$(mktemp -d)"
+cp -R scripts kogut.config.json "$diff_dir/"
+wt="$diff_dir/.kogut/fixes/flakemetry/a-fix"
+mkdir -p "$wt"
+git -C "$wt" init -q
+printf 'one\n' >"$wt/kept.txt"
+printf 'old\n' >"$wt/changed.txt"
+git -C "$wt" add -A
+git -C "$wt" -c user.name=t -c user.email=t@example.com commit -q -m base
+first="$(git -C "$wt" rev-parse HEAD)"
+printf 'base\n' >"$wt/from-base.txt"
+git -C "$wt" add -A
+git -C "$wt" -c user.name=t -c user.email=t@example.com commit -q -m second
+printf 'new\n' >"$wt/changed.txt"
+printf 'added\n' >"$wt/new.txt"
+fix_diff() { "$diff_dir/scripts/fix-diff.sh" "$@" 2>&1 | jq -Rs .; }
+before="$(git -C "$wt" status --porcelain; git -C "$wt" diff --cached --name-only)"
+check "a fix's diff shows what changed and what is new, and nothing else" \
+  'contains("-old") and contains("+new") and contains("+added") and contains("new.txt")
+     and (contains("kept.txt") | not) and (contains("from-base.txt") | not)' "$(fix_diff flakemetry a-fix)"
+after="$(git -C "$wt" status --porcelain; git -C "$wt" diff --cached --name-only)"
+check "and leaves the worktree and its index as they were" '.[0] == .[1] and (.[0] | contains("?? new.txt"))' \
+  "$(jq -n --arg a "$before" --arg b "$after" '[$a, $b]')"
+printf '{"number": 1, "head": "x", "base": "%s", "base_branch": "main"}' "$first" >"$wt.pr"
+check "after a refresh it is measured from the base that was merged in" 'contains("+base") and contains("from-base.txt")' \
+  "$(fix_diff flakemetry a-fix)"
+printf '{"number": 1, "head": "x", "base": "main", "base_branch": "main"}' >"$wt.pr"
+check "a refresh that names no commit is refused" 'contains("names no commit of a base branch")' "$(fix_diff flakemetry a-fix)"
+check "a slug that is not one is refused" 'contains("not a fix slug: ../a-fix")' "$(fix_diff flakemetry ../a-fix)"
+check "so is a fix that does not exist" 'contains("there is no fix flakemetry/other-fix")' "$(fix_diff flakemetry other-fix)"
+check "and a repository kogut does not watch" 'contains("is not in kogut.config.json")' "$(fix_diff elsewhere a-fix)"
+rm -rf "$diff_dir"
+
+front() { awk 'NR == 1 && /^---$/ { on = 1; next } on && /^---$/ { exit } on' "$1" | jq -Rs .; }
+check "the fixer runs with dontAsk" 'test("(?m)^permissionMode: dontAsk$")' "$(front .claude/agents/kogut-fixer.md)"
+check "so does the reviewer, with no tool that edits" \
+  'test("(?m)^permissionMode: dontAsk$") and (capture("(?m)^tools: (?<t>.*)$").t | test("Edit|Write|NotebookEdit") | not)' \
+  "$(front .claude/agents/kogut-reviewer.md)"
+agents="$(find .claude/agents -name '*.md' -exec basename {} .md \; | jq -Rsc 'split("\n") | map(select(. != ""))')"
+check "the workflow starts only the agents defined next to it" \
+  '([.w | scan("agentType: .([a-z-]+).") | .[0]] | unique) as $used
+     | $used == ["kogut-fixer", "kogut-reviewer"] and ($used - .a) == []' \
+  "$(jq -n --rawfile w .claude/workflows/kogut-tasks.js --argjson a "$agents" '{w: $w, a: $a}')"
+
 echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
