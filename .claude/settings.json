@@ -4,6 +4,7 @@
       "Bash(./scripts/collect.sh:*)",
       "Bash(./scripts/failed-log.sh:*)",
       "Bash(./scripts/repo.sh:*)",
+      "Bash(./scripts/fix-diff.sh:*)",
       "Bash(./scripts/notify.sh:*)",
       "Bash(./scripts/fix-start.sh:*)",
       "Bash(./scripts/app.sh check)",
