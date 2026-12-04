@@ -2262,6 +2262,8 @@ check "the link to .kogut in a worktree, and the worktree itself, stay out of gi
 rm -rf "$home_dir"
 check "every Claude worktree links .kogut, so the model and the scripts use one place" \
   '.worktree.symlinkDirectories == [".kogut"]' "$(cat .claude/settings.json)"
+check "the model may read neither this .env nor, from a worktree, the main working copy's" \
+  '.permissions.deny | index("Read(./.env)") != null and index("Read(~/**/ai-agentic-workflow/.env)") != null' "$(cat .claude/settings.json)"
 
 echo
 echo "agents in parallel"
