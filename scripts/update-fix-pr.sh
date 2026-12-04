@@ -47,7 +47,7 @@ for arg in "$@"; do
     *) die "$usage" ;;
   esac
 done
-worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
 text="$worktree.md"
 marker="$worktree.pr"
 [ -d "$worktree" ] || die "there is no fix $repo/$slug"
@@ -156,9 +156,9 @@ jq -n --arg c "$comment" --arg note "$note" '{body: "\($c)\n\n<sub>\($note)</sub
   gh api -X POST "repos/$full/issues/$number/comments" --input - >/dev/null
 
 git -C "$(kogut_repo_path "$repo")" worktree remove --force "$worktree"
-mkdir -p "$KOGUT_ROOT/.kogut/sent"
+mkdir -p "$KOGUT_HOME/.kogut/sent"
 stamp="$(date +%Y%m%d-%H%M%S)"
-mv "$text" "$KOGUT_ROOT/.kogut/sent/$stamp-followup-$repo-$slug.md"
+mv "$text" "$KOGUT_HOME/.kogut/sent/$stamp-followup-$repo-$slug.md"
 rm -f "$marker"
 if [ "$comment_only" = true ]; then
   echo "answered: $(jq -r '.url' <<<"$pr") (a comment, as $(kogut_app_bot))"

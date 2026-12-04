@@ -2237,6 +2237,32 @@ check "every watched repository's clone is given relative to kogut's own" \
   'all(.repos[]; .path == "." or (.path | test("^\\.\\./[a-z0-9-]+$")))' "$(cat kogut.config.json)"
 rm -rf "$lc_dir"
 
+home_dir="$(cd "$(mktemp -d)" && pwd -P)"
+git -c init.defaultBranch=main init -q "$home_dir/main"
+cp -R scripts kogut.config.json .gitignore "$home_dir/main/"
+git -C "$home_dir/main" add -A
+git -C "$home_dir/main" -c user.name=kogut -c user.email=kogut@example.invalid commit -q -m init
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/wt"
+wt_dir="$home_dir/main/.claude/worktrees/wt"
+home_of() { bash -c 'source "$1/scripts/lib.sh"; echo "$KOGUT_HOME"' _ "$1"; }
+check "run state and .env are the main working copy's, from it and from a worktree" \
+  '. == ["'"$home_dir"'/main", "'"$home_dir"'/main"]' \
+  "$(jq -n --arg a "$(home_of "$home_dir/main")" --arg b "$(home_of "$wt_dir")" '[$a, $b]')"
+mkdir -p "$home_dir/main/.kogut/fixes/flakemetry/a-fix"
+check "so a fix started in one blocks a second one from the other" '. == "a-fix\n"' \
+  "$(bash -c 'source "$1/scripts/lib.sh"; kogut_fix_worktrees flakemetry' _ "$wt_dir" | jq -Rs .)"
+printf 'DISCORD_WEBHOOK_FLAKEMETRY=x\n' >"$home_dir/main/.env"
+printf 'DISCORD_WEBHOOK_RESTFUL_BOOKER_API_TESTING=y\n' >"$wt_dir/.env"
+check "and notify.sh reads only the main working copy's .env, never one in the worktree" '. == "flakemetry\n"' \
+  "$(bash -c 'cd "$1" && ./scripts/notify.sh --channels 2>&1' _ "$wt_dir" | jq -Rs .)"
+rm "$wt_dir/.env"
+ln -s "$home_dir/main/.kogut" "$wt_dir/.kogut"
+check "the link to .kogut in a worktree, and the worktree itself, stay out of git" '. == ""' \
+  "$({ git -C "$wt_dir" status --porcelain; git -C "$home_dir/main" status --porcelain; } | jq -Rs .)"
+rm -rf "$home_dir"
+check "every Claude worktree links .kogut, so the model and the scripts use one place" \
+  '.worktree.symlinkDirectories == [".kogut"]' "$(cat .claude/settings.json)"
+
 echo
 echo "agents in parallel"
 diff_dir="$(mktemp -d)"

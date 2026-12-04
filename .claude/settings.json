@@ -77,5 +77,8 @@
       "Bash(gh workflow disable:*)",
       "Bash(gh *pr merge*--admin*)"
     ]
+  },
+  "worktree": {
+    "symlinkDirectories": [".kogut"]
   }
 }

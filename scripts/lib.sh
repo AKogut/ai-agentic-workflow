@@ -113,6 +113,7 @@ kogut_main_root() {
     echo "$KOGUT_ROOT"
   fi
 }
+KOGUT_HOME="$(kogut_main_root)"
 
 # Local clone of a configured repository. A path that starts with ~ is under the
 # home directory and one that starts with / is as written. Any other path is
@@ -341,7 +342,7 @@ kogut_feature_size() {
 # The fixes in progress in a repository, one slug per line: a worktree exists from
 # fix-start.sh until the PR opens or the fix is discarded.
 kogut_fix_worktrees() {
-  local base="$KOGUT_ROOT/.kogut/fixes/$1"
+  local base="$KOGUT_HOME/.kogut/fixes/$1"
   [ -d "$base" ] || return 0
   find "$base" -mindepth 1 -maxdepth 1 -type d -exec basename {} \;
 }

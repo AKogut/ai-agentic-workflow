@@ -42,8 +42,8 @@ slug_re='^[a-z0-9][a-z0-9-]{1,48}$'
 
 # Takes the repository for this start, or dies naming the fix already in it.
 claim_repo() {
-  local lock="$KOGUT_ROOT/.kogut/fixes/$repo.lock" busy
-  mkdir -p "$KOGUT_ROOT/.kogut/fixes"
+  local lock="$KOGUT_HOME/.kogut/fixes/$repo.lock" busy
+  mkdir -p "$KOGUT_HOME/.kogut/fixes"
   mkdir "$lock" 2>/dev/null || die "another start in $repo is running; try again (or remove $lock if none is)"
   # shellcheck disable=SC2064 # the path is fixed now, on purpose
   trap "rmdir '$lock'" EXIT
@@ -68,7 +68,7 @@ if [ "$2" = --pr ]; then
   head="$(jq -r '.headRefOid' <<<"$pr")"
   slug="${branch#kogut/}"
   [ "$branch" = "kogut/$slug" ] && [[ "$slug" =~ $slug_re ]] || die "#$number is on $branch, not on a kogut/<slug> branch"
-  worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+  worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
   [ ! -e "$worktree" ] || die "fix $repo/$slug already exists at $worktree; open it or discard it"
   claim_repo
   git -C "$dir" fetch --quiet origin "refs/pull/$number/head"
@@ -135,7 +135,7 @@ fi
 slug="$2"
 # The slug becomes the branch kogut/<slug>, so it stays short and plain.
 [[ "$slug" =~ $slug_re ]] || die "slug must be lowercase letters, digits and dashes: $slug"
-worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
 
 if [ $# -eq 3 ]; then
   [ "$3" = --discard ] || die "$usage"

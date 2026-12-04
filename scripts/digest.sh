@@ -39,7 +39,7 @@ while IFS= read -r repo; do
 done < <(jq -r '.repos[].name' <<<"$digest")
 
 auto='[]'
-records="$KOGUT_ROOT/.kogut/auto-merged/$(date -u +%Y-%m-%d).jsonl"
+records="$KOGUT_HOME/.kogut/auto-merged/$(date -u +%Y-%m-%d).jsonl"
 if [ -f "$records" ]; then
   auto="$(jq -cs . "$records" 2>/dev/null)" || auto='[]'
 fi
@@ -48,7 +48,7 @@ input="$(jq -c --argjson holds "$holds" --argjson auto "$auto" '. + {holds: $hol
 reports="$(jq -c -f "$KOGUT_ROOT/scripts/digest.jq" <<<"$input")"
 
 # Its own outbox, so a digest cannot send or overwrite a report a /kogut run wrote.
-export KOGUT_OUTBOX="$KOGUT_ROOT/.kogut/digest"
+export KOGUT_OUTBOX="$KOGUT_HOME/.kogut/digest"
 mkdir -p "$KOGUT_OUTBOX"
 # The repositories with a webhook in .env. One without has no channel yet, such as
 # a repository new to kogut, and is skipped with a line that says so; a webhook that

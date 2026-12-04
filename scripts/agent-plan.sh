@@ -13,7 +13,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 if [ "${1:-}" = --state ]; then
   [ $# -eq 1 ] || die "--state plans from the snapshot collect.sh saved, for the repositories it covered: name none"
-  state="$KOGUT_ROOT/.kogut/state.json"
+  state="$KOGUT_HOME/.kogut/state.json"
   [ -s "$state" ] || die "no snapshot at $state: run ./scripts/collect.sh first"
   jq -e '((if $ENV.KOGUT_NOW then $ENV.KOGUT_NOW | fromdateiso8601 else now end) - (.generated_at | fromdateiso8601)) < 3600' \
     "$state" >/dev/null || die "the snapshot at $state is more than an hour old: run ./scripts/collect.sh again"
