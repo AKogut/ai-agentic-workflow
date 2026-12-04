@@ -188,20 +188,22 @@ kogut_fix_title() {
 # Stages everything in a fix's worktree and checks it. The change must not be
 # empty, and it may touch .github/workflows/ only when $2 is true: a workflow
 # on a branch runs with the repository's secrets before review, so the owner
-# should see that flag in the prompt. It never touches a .claude/settings.json:
-# that file says what an agent may run without asking, kogut's own included, so
-# only the owner changes it, by hand. Then the changed lines and the text ($3)
+# should see that flag in the prompt. It never touches a .claude/settings.json,
+# .claude/agents/ or .claude/workflows/: the first says what an agent may run
+# without asking, the second which tools each agent has, and the third which
+# agents start and how many at once, kogut's own included, so only the owner
+# changes them, by hand. Then the changed lines and the text ($3)
 # are scanned with gitleaks. The change is measured from the worktree's HEAD, or
 # from $4 when a refresh merged the PR's base into the worktree: then it is what
 # the PR holds against that base, because the base's own changes are not the
 # fix's to answer for.
 kogut_stage() {
-  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed settings
+  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed owned
   git -C "$worktree" add -A
   changed="$(git -C "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
-  settings="$(grep -E '(^|/)\.claude/settings(\.local)?\.json$' <<<"$changed" | head -n 1)" || true
-  [ -z "$settings" ] || die "the fix changes $settings: what an agent may run is the owner's to set, by hand"
+  owned="$(grep -E '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
+  [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
   if grep -q '^\.github/workflows/' <<<"$changed"; then
     [ "$workflows" = true ] || die "the fix changes .github/workflows/: pass --workflows"
   else
