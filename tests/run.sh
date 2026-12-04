@@ -975,6 +975,12 @@ check "a plan copied by someone else is no plan" '. == "plan"' \
   "$(needs_of 'base | .comments = [said("mallory"; "2026-11-02T00:00:00Z") + {body: "<!-- kogut-plan -->"}]')"
 check "a comment from kogut without the marker is no plan" '. == "plan"' \
   "$(needs_of 'base | .comments = [said("kogut-agent[bot]"; "2026-11-02T00:00:00Z")]')"
+check "an idea kogut opened becomes a request once the owner labels it" '. == "plan"' \
+  "$(needs_of 'base + {author: {login: "kogut-agent[bot]"}} | .labels += [{name: "kogut-idea"}]')"
+check "kogut labelling its own idea makes no request" '. == "unauthorized"' \
+  "$(needs_of 'base + {author: {login: "kogut-agent[bot]"}} | .labeled = [{actor: "kogut-agent[bot]", at: "2026-11-01T00:00:00Z"}] | .labels += [{name: "kogut-idea"}]')"
+check "the kogut-idea label approves nothing" '. == "owner"' \
+  "$(needs_of 'base | .comments = [plan("2026-11-02T00:00:00Z")] | .labels += [{name: "kogut-idea"}]')"
 
 features_in="$(jq '.policy.feature = {repos: ["alpha"], followup_limit: 8}
   | (.repos[] | select(.name == "alpha")).features = [
