@@ -1,0 +1,40 @@
+# Design decisions
+
+Each decision below shaped kogut, with the reason for it. The rules themselves are in [CLAUDE.md](../CLAUDE.md), and the threats they answer are in [SECURITY.md](../SECURITY.md).
+
+## How it runs
+
+| Decision | Why |
+|---|---|
+| Runs locally in Claude Code, on demand | It runs on my Claude subscription and needs no API key or server. Approvals stay interactive. |
+| A daily digest without the model | kogut only works when it is started, so a draft whose hold date had passed once sat unnoticed for six days. A launchd job now posts each repository's state every morning with `jq`, spending no tokens and changing nothing on GitHub. |
+| Unattended merges for one narrow tier | Five `@types/node` patches should not wait for me to come back at a given hour. A launchd job with no model merges patches to direct dev dependencies past the cooldown, when the title and Dependabot's own commit metadata both say so and the default branch is green. I gave up reviewing those, knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
+| Bash, `gh` and `jq`, no runtime dependencies | The work is API calls and JSON. The scripts stay compatible with the bash 3.2 that ships with macOS. |
+| Code is read from `origin`, never the working copy | A working copy may be on any branch with any local edits. |
+
+## How it is kept in check
+
+| Decision | Why |
+|---|---|
+| Approvals are permission prompts | A sentence in a prompt can be argued with. An `ask` rule in the harness cannot. |
+| A GitHub App instead of my token | The history shows what the agent did and what I did. The App holds only the permissions kogut needs and cannot bypass a ruleset. |
+| Reading as the App is an opt-in | My login carries the admin bypass, and over SSH `gh` cannot reach the keychain. A read-only token of the App has neither problem but reads only what I granted, so a section it cannot read says so instead of reading it another way. |
+| A stop switch in code, not in a note | When I work in a repository, kogut stays out. `hold.sh` makes every writing script refuse it, and a damaged switch holds everything rather than nothing. |
+| kogut watches itself, but never its permissions | A fix PR here can change kogut's scripts and skill, which I review like any fix. No kogut PR may change a `.claude/settings.json`, an agent or a workflow, here or anywhere: what an agent may run, which tools it has and how many start are mine to set, by hand. |
+| Agents prepare in parallel, one session acts | Several tasks at once save my time, but an agent that acts on its own would spend my approval. The planner and a saved workflow decide in code what runs at once, agents run with `dontAsk`, a reviewer reads each diff, and I approve every call from one place. |
+| Features need a plan I approved | A feature takes judgement, so it goes through its own lane: a plan on the issue, code only after my label, and a draft PR that CI alone has run. It stays small enough to review, and I merge it. |
+
+## How it handles what it reads
+
+| Decision | Why |
+|---|---|
+| Logs are read for a name, never carried | A log is untrusted text, so `run-cause.sh` reduces it to a signature's name from a table of real failures, and nothing else reaches the snapshot, a report or an issue. A forged signature can cost one retry at most. |
+| Every failed job is read, within a fixed cost | A run is explained only when each of its failed jobs is. `run-cause.sh` reads the annotations of every failed job, then logs up to 6 MB a run, and never takes one job's text as the cause of another's. |
+| Secrets go by age, and only by age | GitHub gives a secret's name and date, never its value or expiry. kogut warns at 80 days, says the secret may have expired, and leaves rotating it to me. |
+
+## How it changes code
+
+| Decision | Why |
+|---|---|
+| A conflict is settled by a merge, not a second PR | A commit on top of a branch cannot settle a conflict with its base. kogut merges the base into the branch as one commit the branch fast-forwards to, regenerates the lockfile, and I approve what the PR holds against the base. |
+| Fix commits built through the API | No git credentials on disk. The script checks that GitHub's tree hashes to the staged one, so the PR holds exactly the diff that was shown. |

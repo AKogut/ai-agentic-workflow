@@ -18,6 +18,7 @@ kogut runs on the owner's Claude subscription, through whatever account Claude C
 - `~/.config/kogut/hold.json`: the owner's stop switch, outside the repository so a run from any worktree sees it. `scripts/hold.sh` sets it, and a file that cannot be read holds every repository.
 - `.kogut/`: run state, gitignored. `state.json` is the last snapshot, `outbox/` holds reports and issue diagnoses waiting to be sent, `sent/` holds the reports already posted and the text of opened fix PRs, `fixes/` holds the worktrees of fixes in progress, `causes/` keeps the cause of each failed run already read, `digest/` is the daily digest's own outbox (`summary.md` is the summary), `auto-merged/` holds each day's outcomes from `scripts/auto-merge.sh`, `daily-last-run` is the local day the daily job last ran, and `digest.log` is what its scheduled runs print.
 - `tests/`: policy tests for `signals.jq` against `tests/fixtures/state.json`, with the clock pinned by `KOGUT_NOW`.
+- `docs/`: the design decisions the README links to, each with its reason.
 - `.githooks/pre-commit` and `.gitleaks.toml`: secret scanning. The custom rule catches Discord webhook URLs.
 - `.github/`: CI (lint, policy tests, secret scan), Dependabot for actions, templates and the social preview with its HTML source.
 
