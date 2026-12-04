@@ -1032,12 +1032,17 @@ check "too many files are refused" 'contains("changes 32 files")' "$(size_of)"
 rm -rf "$size_dir"
 
 echo
-echo "parallel work"
+echo "agents: the plan"
 plan_of() {
   jq -cn 'def repo($n; $tasks; $features): {name: $n, tasks: $tasks, features: $features};
+          def r($n; $o): {name: $n} + $o;
           def t($n): {number: $n, url: "u\($n)", needs: "start", auto: false};
           def f($n; $needs): {number: $n, url: "u\($n)", needs: $needs};
-          '"$1" | jq -c -f scripts/task-plan.jq
+          def red($n; $run): {name: $n, path: ".github/workflows/\($n).yml", latest_run: {id: $run, url: "r\($run)"}, cause: {kind: "infra"}};
+          def pr($n): {number: $n, url: "p\($n)", semver: "patch", ready_to_merge: true, bump: null, belongs_with: []};
+          def major($n): pr($n) + {semver: "major"};
+          def mine($n; $needs): {number: $n, url: "k\($n)", needs: $needs};
+          {mode: "tasks", shared_updates: []} + ('"$1"')' | jq -c -f scripts/agent-plan.jq
 }
 check "one writer per repository, oldest first" \
   '([.run[] | [.repo, .number]] == [["a", 1]]) and ([.waiting[] | [.number, .why]] == [[2, "one writer per repository"]])' \
@@ -1045,7 +1050,7 @@ check "one writer per repository, oldest first" \
 check "several repositories run at once" '[.run[].repo] == ["a", "b"] and .waiting == []' \
   "$(plan_of '{repos: [repo("a"; [t(1)]; []), repo("b"; [t(2)]; [])], holds: {}, busy: {}, limit: 3}')"
 check "the limit holds the rest back, and says so" \
-  '[.run[].repo] == ["a", "b"] and ([.waiting[] | [.repo, .why]] == [["c", "over the limit of 2 at once"]])' \
+  '[.run[].repo] == ["a", "b"] and ([.waiting[] | [.repo, .why]] == [["c", "over the limit of 2 per run"]])' \
   "$(plan_of '{repos: [repo("a"; [t(1)]; []), repo("b"; [t(2)]; []), repo("c"; [t(3)]; [])], holds: {}, busy: {}, limit: 2}')"
 check "the owner's work goes before kogut's own, across repositories" '[.run[].number] == [5]' \
   "$(plan_of '{repos: [repo("a"; [t(1) + {auto: true}]; []), repo("b"; [t(5)]; [])], holds: {}, busy: {}, limit: 1}')"
@@ -1061,7 +1066,7 @@ check "a feature that needs a plan or may build counts, one waiting for the owne
 check "a task that needs nothing, or a repository that could not be read, gives no work" '.run == [] and .waiting == []' \
   "$(plan_of '{repos: [repo("a"; [t(1) + {needs: "owner"}, t(2) + {needs: "in-progress"}, t(3) + {needs: "unauthorized"}]; []), {name: "b", error: "boom"}], holds: {}, busy: {}, limit: 3}')"
 check "each entry says whether it writes: a task and a build do, a plan does not" \
-  '[.run[] | [.lane, .needs, .writes]] == [["task", "start", true], ["feature", "plan", false], ["feature", "build", true]]' \
+  '[.run[] | [.role, .lane, .needs, .writes]] == [["fixer", "task", "start", true], ["fixer", "feature", "plan", false], ["fixer", "feature", "build", true]]' \
   "$(plan_of '{repos: [repo("a"; [t(1)]; []), repo("b"; []; [f(2; "plan")]), repo("c"; []; [f(3; "build")])], holds: {}, busy: {}, limit: 3}')"
 check "a plan runs beside a writer in the same repository, and a second writer waits" \
   '([.run[].number] == [1, 2]) and ([.waiting[] | [.number, .why]] == [[3, "one writer per repository"]])' \
@@ -1073,8 +1078,58 @@ check "a plan waits while its repository is on hold" \
   '.run == [] and ([.waiting[] | [.number, .why]] == [[2, "on hold"]])' \
   "$(plan_of '{repos: [repo("a"; []; [f(2; "plan")])], holds: {a: "on hold since x"}, busy: {}, limit: 3}')"
 check "plans count towards the limit" \
-  '([.run[].number] == [1, 2]) and ([.waiting[] | [.number, .why]] == [[3, "over the limit of 2 at once"]])' \
+  '([.run[].number] == [1, 2]) and ([.waiting[] | [.number, .why]] == [[3, "over the limit of 2 per run"]])' \
   "$(plan_of '{repos: [repo("a"; []; [f(1; "plan"), f(2; "plan"), f(3; "plan")])], holds: {}, busy: {}, limit: 2}')"
+check "a red workflow gets a ci-doctor, with its latest run and the cause code read" \
+  '[.run[] | [.role, .repo, .path, .run, .url, .cause, .writes]] == [["ci-doctor", "a", ".github/workflows/ci.yml", 11, "r11", "infra", false]]' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {ci_failing: [red("ci"; 11)]})], holds: {}, busy: {}, limit: 3}')"
+check "a ready major gets an upgrade review, and neither a major in its cooldown nor a minor does" \
+  '[.run[] | [.role, .key, [.prs[].number]]] == [["upgrade-reviewer", "a#1", [1]]]' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {dependabot_prs: [major(1), major(2) + {ready_to_merge: false}, pr(3) + {semver: "minor"}]})], holds: {}, busy: {}, limit: 3}')"
+check "majors split across PRs are reviewed together, though the gate holds each" \
+  '[.run[] | [.key, [.prs[].number]]] == [["a#4", [4, 5]]]' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {dependabot_prs: [major(4) + {ready_to_merge: false, belongs_with: [5]}, major(5) + {ready_to_merge: false, belongs_with: [4]}]})], holds: {}, busy: {}, limit: 3}')"
+shared='{package: "x", to: "2.0.0", prs: [{repo: "a", number: 1, url: "p1"}, {repo: "b", number: 7, url: "p7"}]}'
+both='[r("a"; {dependabot_prs: [major(1) + {bump: {package: "x", to: "2.0.0"}}]}), r("b"; {})]'
+check "an update in several repositories is reviewed once, and a PR that only carries it gets no review of its own" \
+  '[.run[] | [.key, .package, .to, [.prs[] | "\(.repo)#\(.number)"]]] == [["x@2.0.0", "x", "2.0.0", ["a#1", "b#7"]]]' \
+  "$(plan_of '{mode: "sweep", shared_updates: ['"$shared"'], repos: '"$both"', holds: {}, busy: {}, limit: 3}')"
+check "a shared update leaves out a repository on hold" '[.run[] | [.prs[] | "\(.repo)#\(.number)"]] == [["a#1"]]' \
+  "$(plan_of '{mode: "sweep", shared_updates: ['"$shared"'], repos: '"$both"', holds: {b: "x"}, busy: {}, limit: 3}')"
+check "and waits when all of them are" '.run == [] and ([.waiting[] | [.key, .why]] == [["x@2.0.0", "on hold"]])' \
+  "$(plan_of '{mode: "sweep", shared_updates: ['"$shared"'], repos: '"$both"', holds: {a: "x", b: "x"}, busy: {}, limit: 3}')"
+check "a kogut PR that needs fixing, an answer or a refresh gets a fixer, one waiting for the owner or CI does not" \
+  '[.run[] | [.role, .lane, .repo, .number, .url, .needs, .writes]] == [["fixer", "follow-up", "a", 30, "k30", "fix-ci", true], ["fixer", "follow-up", "b", 31, "k31", "answer", true], ["fixer", "follow-up", "c", 32, "k32", "refresh", true]] and .waiting == []' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {kogut_prs: [mine(30; "fix-ci")]}), r("b"; {kogut_prs: [mine(31; "answer")]}), r("c"; {kogut_prs: [mine(32; "refresh")]}), r("d"; {kogut_prs: [mine(33; "owner"), mine(34; "review"), mine(35; "cooldown"), mine(36; "wait")]})], holds: {}, busy: {}, limit: 3}')"
+check "a follow-up goes before a task in the same repository" \
+  '([.run[] | [.lane, .number]] == [["follow-up", 30]]) and ([.waiting[] | [.number, .why]] == [[1, "one writer per repository"]])' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {kogut_prs: [mine(30; "fix-ci")], tasks: [t(1)]})], holds: {}, busy: {}, limit: 3}')"
+check "readers run first, and only fixers count towards the limit" \
+  '([.run[].role] == ["ci-doctor", "upgrade-reviewer", "fixer"]) and ([.waiting[] | [.repo, .number, .why]] == [["d", 2, "over the limit of 1 per run"]])' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {ci_failing: [red("ci"; 11)]}), r("b"; {dependabot_prs: [major(1)]}), r("c"; {tasks: [t(1)]}), r("d"; {tasks: [t(2)]})], holds: {}, busy: {}, limit: 1}')"
+check "a reader in a repository on hold waits" \
+  '.run == [] and ([.waiting[] | [.role, .why]] == [["ci-doctor", "on hold"], ["upgrade-reviewer", "on hold"]])' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {ci_failing: [red("ci"; 11)], dependabot_prs: [major(1)]})], holds: {a: "x"}, busy: {}, limit: 3}')"
+every='[r("a"; {ci_failing: [red("ci"; 11)]}), r("b"; {dependabot_prs: [major(1)]}), r("c"; {kogut_prs: [mine(30; "fix-ci")]}), r("d"; {tasks: [t(1)], features: [f(2; "plan")]})]'
+check "analyze starts only the readers" '([.run[].role] == ["ci-doctor", "upgrade-reviewer"]) and .waiting == []' \
+  "$(plan_of '{mode: "analyze", repos: '"$every"', holds: {}, busy: {}, limit: 3}')"
+check "tasks starts only tasks and features" '([.run[] | [.role, .lane]] == [["fixer", "task"], ["fixer", "feature"]]) and .waiting == []' \
+  "$(plan_of '{mode: "tasks", repos: '"$every"', holds: {}, busy: {}, limit: 3}')"
+check "a sweep starts every role, and says how many may run at once" \
+  '([.run[] | [.role, .lane]] == [["ci-doctor", null], ["upgrade-reviewer", null], ["fixer", "follow-up"], ["fixer", "task"], ["fixer", "feature"]]) and .limit == 3' \
+  "$(plan_of '{mode: "sweep", repos: '"$every"', holds: {}, busy: {}, limit: 3}')"
+
+plan_dir="$(mktemp -d)"
+cp -R scripts kogut.config.json "$plan_dir/"
+mkdir -p "$plan_dir/.kogut"
+cp tests/fixtures/state.json "$plan_dir/.kogut/state.json"
+agent_plan() { KOGUT_NOW="$1" KOGUT_HOLD_FILE="$plan_dir/hold.json" "$plan_dir/scripts/agent-plan.sh" "${@:2}" 2>&1 | jq -Rs .; }
+check "a sweep plans from the snapshot it just collected, with every role" \
+  'fromjson | ([.run[].role] | unique) == ["ci-doctor", "fixer", "upgrade-reviewer"]' "$(agent_plan 2026-10-30T12:30:00Z sweep --state)"
+check "a snapshot more than an hour old is refused" 'contains("more than an hour old")' "$(agent_plan 2026-10-30T13:30:00Z sweep --state)"
+check "--state names no repository" 'contains("name none")' "$(agent_plan 2026-10-30T12:30:00Z sweep --state alpha)"
+check "an unknown mode is refused" 'contains("usage: agent-plan.sh")' "$(agent_plan 2026-10-30T12:30:00Z everything --state)"
+rm -rf "$plan_dir"
 check "the config sets a limit" '.policy.parallel_agents > 0 and (.policy.feature.repos | length) > 0' "$(cat kogut.config.json)"
 
 echo
@@ -1502,9 +1557,9 @@ check "so is one that adds an agent, which names its own tools" \
   'contains("the fix changes .claude/agents/kogut-fixer.md: what an agent may run is the owner'"'"'s to set, by hand")' "$(staged)"
 unstage
 mkdir -p "$stage_dir/repo/app/.claude/workflows"
-echo x >"$stage_dir/repo/app/.claude/workflows/kogut-tasks.js"
+echo x >"$stage_dir/repo/app/.claude/workflows/kogut-agents.js"
 check "and one that adds a workflow, which says which agents start" \
-  'contains("the fix changes app/.claude/workflows/kogut-tasks.js")' "$(staged)"
+  'contains("the fix changes app/.claude/workflows/kogut-agents.js")' "$(staged)"
 unstage
 mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
@@ -2218,15 +2273,19 @@ check "and a repository kogut does not watch" 'contains("is not in kogut.config.
 rm -rf "$diff_dir"
 
 front() { awk 'NR == 1 && /^---$/ { on = 1; next } on && /^---$/ { exit } on' "$1" | jq -Rs .; }
-check "the fixer runs with dontAsk" 'test("(?m)^permissionMode: dontAsk$")' "$(front .claude/agents/kogut-fixer.md)"
-check "so does the reviewer, with no tool that edits" \
-  'test("(?m)^permissionMode: dontAsk$") and (capture("(?m)^tools: (?<t>.*)$").t | test("Edit|Write|NotebookEdit") | not)' \
-  "$(front .claude/agents/kogut-reviewer.md)"
-agents="$(find .claude/agents -name '*.md' -exec basename {} .md \; | jq -Rsc 'split("\n") | map(select(. != ""))')"
-check "the workflow starts only the agents defined next to it" \
-  '([.w | scan("agentType: .([a-z-]+).") | .[0]] | unique) as $used
-     | $used == ["kogut-fixer", "kogut-reviewer"] and ($used - .a) == []' \
-  "$(jq -n --rawfile w .claude/workflows/kogut-tasks.js --argjson a "$agents" '{w: $w, a: $a}')"
+for agent in .claude/agents/*.md; do
+  check "$(basename "$agent" .md) runs with dontAsk, so it never asks" 'test("(?m)^permissionMode: dontAsk$")' "$(front "$agent")"
+done
+for agent in kogut-reviewer kogut-upgrade-reviewer kogut-ci-doctor; do
+  check "$agent has no tool that edits" '(capture("(?m)^tools: (?<t>.*)$").t | test("Edit|Write|NotebookEdit") | not)' \
+    "$(front ".claude/agents/$agent.md")"
+done
+agents="$(find .claude/agents -name '*.md' -exec basename {} .md \; | jq -Rsc 'split("\n") | map(select(. != "")) | sort')"
+check "the workflow starts every agent defined next to it, and no other" \
+  '([.w | scan("agentType: .([a-z-]+).") | .[0]] | unique) == .a and (.a | length) == 4' \
+  "$(jq -n --rawfile w .claude/workflows/kogut-agents.js --argjson a "$agents" '{w: $w, a: $a}')"
+check "the workflow is the one the skill names" '.[0] | test("name: .kogut-agents.")' \
+  "$(jq -n --rawfile w .claude/workflows/kogut-agents.js '[$w]')"
 
 echo
 echo "$passed passed, $failed failed"
