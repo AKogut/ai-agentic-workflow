@@ -38,7 +38,7 @@ trap 'rm -rf "$tmp"' EXIT
 # run's text never changes, so the answer is kept per run attempt and per version
 # of the table and of the script that picks the jobs it reads: a merge collects
 # once per PR and must not download logs each time.
-causes_cache="$KOGUT_ROOT/.kogut/causes"
+causes_cache="$KOGUT_HOME/.kogut/causes"
 mkdir -p "$causes_cache"
 find "$causes_cache" -type f -mtime +30 -delete 2>/dev/null || true
 causes_table="$(cat "$KOGUT_ROOT/scripts/causes.jq" "$KOGUT_ROOT/scripts/run-cause.sh" | cksum | awk '{ print $1 }')"
@@ -481,7 +481,7 @@ for i in "${!repos[@]}"; do
   fi
 done
 
-state="${KOGUT_STATE:-$KOGUT_ROOT/.kogut/state.json}"
+state="${KOGUT_STATE:-$KOGUT_HOME/.kogut/state.json}"
 mkdir -p "$(dirname "$state")"
 for r in "${repos[@]}"; do cat "$tmp/$r.json"; done |
   jq -s --arg owner "$owner" --slurpfile config "$KOGUT_CONFIG" --argjson schedule "$node_schedule" \

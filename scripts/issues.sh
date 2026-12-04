@@ -40,7 +40,7 @@ label=kogut
 bot="$(kogut_app_bot)"
 today="$(date -u +%Y-%m-%d)"
 homepage="$(jq -r '.app.homepage' "$KOGUT_CONFIG")"
-inbox="$KOGUT_ROOT/.kogut/outbox/issues"
+inbox="$KOGUT_HOME/.kogut/outbox/issues"
 
 # The decisions rest on a fresh collection, never on an old snapshot.
 state="$(mktemp)"
@@ -158,9 +158,9 @@ for repo in $names; do
     esac
     # A diagnosis that reached GitHub is filed away, so the next run starts clean.
     if [ "$(jq -r '.text // false' <<<"$step")" = true ]; then
-      mkdir -p "$KOGUT_ROOT/.kogut/sent"
+      mkdir -p "$KOGUT_HOME/.kogut/sent"
       slug="$(jq -r '.slug' <<<"$step")"
-      mv "$inbox/$repo/$slug.md" "$KOGUT_ROOT/.kogut/sent/$(date +%Y%m%d-%H%M%S)-issue-$repo-$slug.md"
+      mv "$inbox/$repo/$slug.md" "$KOGUT_HOME/.kogut/sent/$(date +%Y%m%d-%H%M%S)-issue-$repo-$slug.md"
     fi
   done < <(jq -c '.[]' <<<"$plan")
 done

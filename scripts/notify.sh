@@ -20,7 +20,7 @@ set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-env_file="$KOGUT_ROOT/.env"
+env_file="$KOGUT_HOME/.env"
 [ -f "$env_file" ] || die "missing .env with the Discord webhooks (see .env.example)"
 command -v curl >/dev/null || die "curl is not installed"
 
@@ -102,7 +102,7 @@ if [ "$summary" = true ] && [ -z "$(webhook_value summary)" ]; then
   echo "summary not sent: $(webhook_key summary) is not set in .env"
   exit 0
 fi
-file="${KOGUT_OUTBOX:-$KOGUT_ROOT/.kogut/outbox}/$repo.md"
+file="${KOGUT_OUTBOX:-$KOGUT_HOME/.kogut/outbox}/$repo.md"
 [ -s "$file" ] || die "nothing to send: $file is missing or empty"
 url="$(webhook_for "$repo")"
 
@@ -148,6 +148,6 @@ while IFS= read -r payload; do
   sent=$((sent + 1))
 done <<<"$payloads"
 
-mkdir -p "$KOGUT_ROOT/.kogut/sent"
-mv "$file" "$KOGUT_ROOT/.kogut/sent/$(date +%Y%m%d-%H%M%S)-$repo.md"
+mkdir -p "$KOGUT_HOME/.kogut/sent"
+mv "$file" "$KOGUT_HOME/.kogut/sent/$(date +%Y%m%d-%H%M%S)-$repo.md"
 echo "sent to Discord: $repo ($sent message(s))"

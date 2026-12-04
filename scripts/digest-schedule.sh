@@ -18,7 +18,7 @@ usage="usage: digest-schedule.sh install [HH:MM] | run | status | uninstall"
 label="com.kogut.digest"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
-log="$KOGUT_ROOT/.kogut/digest.log"
+log="$KOGUT_HOME/.kogut/digest.log"
 
 case "${1:-}" in
   install)
@@ -26,7 +26,7 @@ case "${1:-}" in
     time_re='^([01][0-9]|2[0-3]):([0-5][0-9])$'
     [[ "$at" =~ $time_re ]] || die "the time must be HH:MM: $at"
     hour=$((10#${BASH_REMATCH[1]})) minute=$((10#${BASH_REMATCH[2]}))
-    case "$KOGUT_ROOT" in *[\&\<\>]*) die "this path cannot go in a plist: $KOGUT_ROOT" ;; esac
+    case "$KOGUT_HOME" in *[\&\<\>]*) die "this path cannot go in a plist: $KOGUT_HOME" ;; esac
     # launchd starts jobs with a bare PATH, and Homebrew's tools are not on it.
     path="$(dirname "$(command -v gh)"):$(dirname "$(command -v jq)"):/usr/bin:/bin"
     mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
@@ -39,7 +39,7 @@ case "${1:-}" in
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>$KOGUT_ROOT/scripts/daily.sh</string>
+    <string>$KOGUT_HOME/scripts/daily.sh</string>
     <string>--catch-up</string>
     <string>$at</string>
   </array>
@@ -67,7 +67,7 @@ PLIST
     echo "if today's run is due and has not happened, it starts now"
     ;;
   run)
-    asked="$KOGUT_ROOT/.kogut/daily-run-now"
+    asked="$KOGUT_HOME/.kogut/daily-run-now"
     mkdir -p "$(dirname "$asked")"
     touch "$asked"
     launchctl kickstart "$domain/$label" || {
@@ -80,7 +80,7 @@ PLIST
     if launchctl print "$domain/$label" >/dev/null 2>&1; then
       echo "installed: $plist"
       launchctl print "$domain/$label" | grep -E '^[[:space:]]*(state|last exit code|runs) =' || true
-      echo "last day it ran: $(cat "$KOGUT_ROOT/.kogut/daily-last-run" 2>/dev/null || echo "none recorded")"
+      echo "last day it ran: $(cat "$KOGUT_HOME/.kogut/daily-last-run" 2>/dev/null || echo "none recorded")"
     else
       echo "not installed"
     fi

@@ -25,7 +25,7 @@ usage="usage: fix-lockfile.sh <repo> <slug> [<dir>]"
 repo="$1" slug="$2" dir="${3:-.}"
 kogut_require_repo "$repo"
 [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{1,48}$ ]] || die "not a fix slug: $slug"
-worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
 [ -d "$worktree" ] || die "there is no fix $repo/$slug: start it with fix-start.sh"
 case "$dir" in /* | *..*) die "the project must be a directory inside the worktree: $dir" ;; esac
 dir="${dir%/}"
@@ -132,7 +132,7 @@ fi
 # The project's critical and high alerts, from the run's snapshot, against
 # what the lockfile holds now. GitHub closes an alert itself once the fix is
 # on the default branch; this is a check before that.
-state="$KOGUT_ROOT/.kogut/state.json"
+state="$KOGUT_HOME/.kogut/state.json"
 if [ -f "$state" ]; then
   echo "--- critical and high alerts in $dir (from the last collection)"
   jq -r -n --slurpfile s "$state" --arg r "$repo" --arg dir "$dir" --argjson now "$(versions "$project/$lock")" '

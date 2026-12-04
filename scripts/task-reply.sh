@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 full="$(kogut_owner)/$repo"
 kogut_read_env "$repo"
-text="$KOGUT_ROOT/.kogut/outbox/tasks/$repo/$number.md"
+text="$KOGUT_HOME/.kogut/outbox/tasks/$repo/$number.md"
 [ -s "$text" ] || die "the answer is missing: $text"
 if [ "$plan" = true ]; then
   # Assigned first: inside [ "$(…)" = … ] a refused check would not stop the script.
@@ -72,6 +72,6 @@ fi
 url="$(jq -n --rawfile c "$text" --arg note "$note" --arg marker "$marker" \
   '{body: "\($c | sub("\\s+$"; ""))\n\n<sub>\($note)</sub>\n\($marker)" | sub("\\s+$"; "")}' |
   GH_TOKEN="$token" gh api -X POST "repos/$full/issues/$number/comments" --input - --jq .html_url)"
-mkdir -p "$KOGUT_ROOT/.kogut/sent"
-mv "$text" "$KOGUT_ROOT/.kogut/sent/$(date +%Y%m%d-%H%M%S)-task-$repo-$number.md"
+mkdir -p "$KOGUT_HOME/.kogut/sent"
+mv "$text" "$KOGUT_HOME/.kogut/sent/$(date +%Y%m%d-%H%M%S)-task-$repo-$number.md"
 echo "answered: $url (as $(kogut_app_bot))"

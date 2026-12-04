@@ -53,8 +53,8 @@ case "${1:-}" in
       default_permissions: $permissions,
       default_events: []
     }')"
-    page="$KOGUT_ROOT/.kogut/app-manifest.html"
-    mkdir -p "$KOGUT_ROOT/.kogut"
+    page="$KOGUT_HOME/.kogut/app-manifest.html"
+    mkdir -p "$KOGUT_HOME/.kogut"
     cat >"$page" <<EOF
 <!doctype html>
 <meta charset="utf-8">
