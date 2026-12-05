@@ -30,7 +30,8 @@
       "max_files": 30,
       "max_lines": 1500,
       "followup_limit": 8
-    }
+    },
+    "ideas": { "max_open": 3, "per_run": 2 }
   },
   "repos": [
     { "name": "ai-agentic-workflow", "path": "." },

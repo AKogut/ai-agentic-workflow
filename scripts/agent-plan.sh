@@ -3,11 +3,51 @@ set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-usage="usage: agent-plan.sh <sweep|analyze|tasks> [--state | repo ...]"
+usage="usage: agent-plan.sh <sweep|analyze|tasks|ideas> [--state | repo ...]"
 [ $# -ge 1 ] || die "$usage"
 mode="$1"
 shift
-case "$mode" in sweep | analyze | tasks) ;; *) die "$usage" ;; esac
+case "$mode" in sweep | analyze | tasks | ideas) ;; *) die "$usage" ;; esac
+limit="$(jq '.policy.parallel_agents // 1' "$KOGUT_CONFIG")"
+
+if [ "$mode" = ideas ]; then
+  [ "${1:-}" != --state ] || die "ideas reads only what a scout needs, never the snapshot: name repositories, or none for every one"
+  repos=("$@")
+  for repo in "$@"; do kogut_require_repo "$repo"; done
+  if [ ${#repos[@]} -eq 0 ]; then
+    while IFS= read -r repo; do repos+=("$repo"); done < <(kogut_repos)
+  fi
+  slug="$(kogut_app_slug)"
+  entries='[]'
+  for repo in "${repos[@]}"; do
+    enabled=false held='' missing='' open=0 error=''
+    if kogut_feature_enabled "$repo"; then enabled=true; fi
+    if [ "$enabled" = true ]; then
+      held="$(kogut_held "$repo")" || held=''
+      if [ -z "$held" ]; then
+        missing="$(kogut_app_missing "$repo")" || missing=''
+      fi
+      if [ -z "$held" ] && [ -z "$missing" ]; then
+        if ! open="$( (kogut_read_env "$repo" &&
+          gh issue list -R "$(kogut_owner)/$repo" --state open --label kogut-idea --author "app/$slug" --limit 100 \
+            --json number --jq length) 2>/dev/null)" || [ -z "$open" ]; then
+          open=0 error="the open kogut-idea issues could not be read"
+        fi
+      fi
+    fi
+    # shellcheck disable=SC2016 # these are jq's variables
+    entries="$(jq -c --arg name "$repo" --argjson enabled "$enabled" --arg held "$held" --arg missing "$missing" \
+      --argjson open "$open" --arg error "$error" \
+      'def given: if . == "" then null else . end;
+       . + [{name: $name, enabled: $enabled, held: ($held | given), missing: ($missing | given), open: $open, error: ($error | given)}]' \
+      <<<"$entries")"
+  done
+  # shellcheck disable=SC2016 # these are jq's variables
+  jq -n --argjson repos "$entries" --argjson policy "$(jq -c '.policy.ideas // null' "$KOGUT_CONFIG")" --argjson limit "$limit" \
+    '{mode: "ideas", repos: $repos, policy: $policy, limit: $limit}' |
+    jq -f "$KOGUT_ROOT/scripts/agent-plan.jq"
+  exit 0
+fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -35,7 +75,7 @@ done < <(jq -r '.repos[].name' "$tmp/digest.json")
 
 # shellcheck disable=SC2016 # these are jq's variables
 jq -n --arg mode "$mode" --slurpfile digest "$tmp/digest.json" --argjson holds "$holds" --argjson busy "$busy" \
-  --argjson limit "$(jq '.policy.parallel_agents // 1' "$KOGUT_CONFIG")" \
+  --argjson limit "$limit" \
   '{mode: $mode, repos: $digest[0].repos, shared_updates: ($digest[0].shared_updates // []),
     holds: $holds, busy: $busy, limit: $limit}' |
   jq -f "$KOGUT_ROOT/scripts/agent-plan.jq"
