@@ -1180,8 +1180,16 @@ check "each field is checked" \
   "$(ideas_of 'idea + {key: "Bad Key"}, idea + {title: "two\nlines"}, idea + {title: long(81)}, idea + {kind: "chore"},
                idea + {size: "XL"}, idea + {why: "  "}, idea + {sketch: long(3001)}, idea + {files: "src"},
                idea + {files: ["a b.ts"]}, "text"')"
-check "an idea cannot carry a kogut marker" '.skipped[0].why == "it carries a kogut marker"' \
-  "$(ideas_of 'idea + {sketch: "x <!-- kogut-plan -->"}')"
+check "an idea carries no HTML comment, which could forge a marker or hide the footer" \
+  '[.skipped[].why] == ["it carries an HTML comment, which would hide the rest of the issue",
+     "it carries an HTML comment, which would hide the rest of the issue"]' \
+  "$(ideas_of 'idea + {sketch: "x <!-- kogut-plan -->"}, idea + {why: "Note <!-- todo"}')"
+check "an idea leaves no code fence open" '[.skipped[].why] == ["it leaves a code fence open"] and ([.post[].key] == ["second"])' \
+  "$(ideas_of 'idea + {sketch: "```sh\nnpm test"}, idea + {key: "second", sketch: "```sh\nnpm test\n```"}')"
+check "backticks across fields, lines or an escape hide no mention" \
+  '[.skipped[].why] | length == 5 and all(. == "it mentions someone with @: a package name goes in backticks")' \
+  "$(ideas_of 'idea + {title: "Add `x", why: "@octocat here", sketch: "y`"}, idea + {why: "Run `npm test\n\n@octocat\n\nthen `x"},
+               idea + {why: "\\`a @octocat`"}, idea + {why: "see `@octocat"}, idea + {why: "thanks.@octocat"}')"
 check "an idea mentions nobody, and a package in backticks or an address is no mention" \
   '([.skipped[] | [.key, .why]] == [["junit-retries", "it mentions someone with @: a package name goes in backticks"]]) and ([.post[].key] == ["second"])' \
   "$(ideas_of 'idea + {why: "ask @someone"}, idea + {key: "second", why: "uses `@types/node`, and mail goes to a@example.com", files: ["packages/@scope/x.ts"]}')"
@@ -1215,9 +1223,8 @@ EOF
 cat >"$scout_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *"AKogut/flakemetry "*) echo 3 ;;
-  *"AKogut/playwright-ecommerce-framework "*) exit 1 ;;
-  "issue list "*) echo 0 ;;
+  *"repos/AKogut/flakemetry/issues?state=open&labels=kogut-idea&creator=kogut-agent%5Bbot%5D"*) printf '1\n2\n3\n' ;;
+  *"repos/AKogut/playwright-ecommerce-framework/issues"*) exit 1 ;;
 esac
 EOF
 chmod +x "$scout_dir/bin/gh"
@@ -1246,8 +1253,9 @@ cat >"$propose_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "${GH_TOKEN:-no-token} $(tr '\n' ' ' <<<"$*")" >>"$GH_LOG"
 case "$*" in
-  "issue list "*) jq -cn '[{number: 4, state: "CLOSED", author: {login: "app/kogut-agent"}, body: "<!-- kogut-idea: old-idea -->"},
-                           {number: 5, state: "OPEN", author: {login: "app/kogut-agent"}, body: "<!-- kogut-idea: open-idea -->"}]' ;;
+  "api --paginate repos/AKogut/"*"/issues?state=all&labels=kogut-idea&creator=kogut-agent%5Bbot%5D&per_page=100 "*)
+    jq -cn '{number: 4, state: "closed", author: {login: "kogut-agent[bot]"}, body: "<!-- kogut-idea: old-idea -->"},
+            {number: 5, state: "open", author: {login: "kogut-agent[bot]"}, body: "<!-- kogut-idea: open-idea -->"}' ;;
   "api repos/"*"/labels/"*) exit 1 ;;
   "api -X POST repos/"*"/issues --input -"*) cat >>"$GH_BODIES"; echo '#7 https://github.test/7' ;;
 esac
@@ -1276,7 +1284,9 @@ check "every write carries the App's token" \
 check "each issue carries kogut-idea and nothing else" \
   '[.[] | .labels] == [["kogut-idea"], ["kogut-idea"]] and ([.[] | .body | endswith("<!-- kogut-idea: new-one -->") or endswith("<!-- kogut-idea: another -->")] | all)' \
   "$(jq -s . "$propose_dir/bodies")"
-check "the outbox is filed away once sent" '. == true' \
+check "the outbox is filed away once sent, with only what was skipped" '. == ["old-idea", "third"]' \
+  "$(jq -c '[.[].key]' "$propose_dir/.kogut/sent/"*-ideas-flakemetry.json)"
+check "and is gone from the outbox" '. == true' \
   "$(if [ ! -e "$propose_dir/.kogut/outbox/ideas/flakemetry.json" ] && ls "$propose_dir/.kogut/sent/"*-ideas-flakemetry.json >/dev/null 2>&1; then echo true; else echo false; fi)"
 check "a run with nothing to send says so" 'contains("no ideas to propose")' "$(propose flakemetry)"
 check "a repository outside the feature lane takes no ideas" 'contains("ai-agentic-workflow takes no ideas")' \

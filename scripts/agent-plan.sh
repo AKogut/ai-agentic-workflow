@@ -17,7 +17,7 @@ if [ "$mode" = ideas ]; then
   if [ ${#repos[@]} -eq 0 ]; then
     while IFS= read -r repo; do repos+=("$repo"); done < <(kogut_repos)
   fi
-  slug="$(kogut_app_slug)"
+  creator="$(jq -rn --arg b "$(kogut_app_bot)" '$b | @uri')"
   entries='[]'
   for repo in "${repos[@]}"; do
     enabled=false held='' missing='' open=0 error=''
@@ -29,8 +29,8 @@ if [ "$mode" = ideas ]; then
       fi
       if [ -z "$held" ] && [ -z "$missing" ]; then
         if ! open="$( (kogut_read_env "$repo" &&
-          gh issue list -R "$(kogut_owner)/$repo" --state open --label kogut-idea --author "app/$slug" --limit 100 \
-            --json number --jq length) 2>/dev/null)" || [ -z "$open" ]; then
+          gh api --paginate "repos/$(kogut_owner)/$repo/issues?state=open&labels=kogut-idea&creator=$creator&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | .number' | jq -s length) 2>/dev/null)" || [ -z "$open" ]; then
           open=0 error="the open kogut-idea issues could not be read"
         fi
       fi

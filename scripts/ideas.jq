@@ -8,7 +8,6 @@ def idea_key: (.body // "") | [scan("<!-- kogut-idea: ([a-z0-9][a-z0-9-]{1,48}) 
 
 def idea_problem:
   def filled($max): type == "string" and (gsub("\\s"; "") | length) > 0 and length <= $max;
-  def prose: [.title, .why, .sketch] | join("\n");
   if type != "object" then "an idea is an object"
   elif (.key | type) != "string" or (.key | test("^[a-z0-9][a-z0-9-]{1,48}$") | not) then "the key is not a slug"
   elif (.title | filled(80) | not) or (.title | test("[\\n\\r]")) then "the title is not one line of up to 80 characters"
@@ -18,8 +17,10 @@ def idea_problem:
   elif (.sketch | filled(3000) | not) then "the sketch is empty or longer than 3000 characters"
   elif (.files | type) != "array" or (.files | length) > 20
     or any(.files[]; type != "string" or (test("^[A-Za-z0-9._@/+-]{1,200}$") | not)) then "files is not a list of up to 20 paths"
-  elif ([prose, .files[]] | join("\n") | contains("<!-- kogut")) then "it carries a kogut marker"
-  elif (prose | gsub("`[^`]*`"; "") | test("(^|[^A-Za-z0-9_.`/-])@[A-Za-z0-9]")) then "it mentions someone with @: a package name goes in backticks"
+  elif any(.title, .why, .sketch; contains("<!--")) then "it carries an HTML comment, which would hide the rest of the issue"
+  elif any(.why, .sketch; [splits("\n") | select(test("^\\s*(```|~~~)"))] | length % 2 == 1) then "it leaves a code fence open"
+  elif any(.title, .why, .sketch; test("\\\\`") or (gsub("`[^`\n]*`"; "") | test("(^|[^A-Za-z0-9_])@[A-Za-z0-9]")))
+    then "it mentions someone with @: a package name goes in backticks"
   else null end;
 
 def idea_body:

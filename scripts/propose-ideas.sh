@@ -23,8 +23,9 @@ ideas="$KOGUT_HOME/.kogut/outbox/ideas/$repo.json"
 jq -e 'type == "array"' "$ideas" >/dev/null 2>&1 || die "the ideas must be a JSON list: $ideas"
 
 kogut_read_env "$repo"
-existing="$(gh issue list -R "$full" --state all --label kogut-idea --author "app/$(kogut_app_slug)" --limit 500 \
-  --json number,state,body,author)"
+existing="$(gh api --paginate \
+  "repos/$full/issues?state=all&labels=kogut-idea&creator=$(jq -rn --arg b "$(kogut_app_bot)" '$b | @uri')&per_page=100" \
+  --jq '.[] | select(.pull_request == null) | {number, state, body: (.body // ""), author: {login: .user.login}}' | jq -s .)"
 plan="$(jq --argjson existing "$existing" --argjson policy "$policy" --arg app "$(kogut_app_slug)" \
   -f "$KOGUT_ROOT/scripts/ideas-out.jq" "$ideas")"
 jq -r '.post[] | "\(.title)\n\n\(.body)\n"' <<<"$plan" | kogut_scan || die "gitleaks flagged an idea; nothing was sent"
@@ -55,6 +56,8 @@ while IFS= read -r idea; do
   created="$(jq '{title, body, labels: ["kogut-idea"]}' <<<"$idea" |
     GH_TOKEN="$token" gh api -X POST "repos/$full/issues" --input - --jq '"#\(.number) \(.html_url)"')"
   echo "proposed $created: $(jq -r '.title' <<<"$idea")"
+  # shellcheck disable=SC2016 # $k belongs to jq
+  jq --arg k "$(jq -r '.key' <<<"$idea")" 'map(select(type != "object" or .key != $k))' "$ideas" >"$ideas.tmp" && mv "$ideas.tmp" "$ideas"
 done < <(jq -c '.post[]' <<<"$plan")
 skipped
 mkdir -p "$KOGUT_HOME/.kogut/sent"
