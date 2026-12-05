@@ -220,6 +220,44 @@
             "kind": "infra",
             "signature": "pages-artifact-missing"
           }
+        },
+        {
+          "id": 117,
+          "name": "pages-on-head",
+          "path": ".github/workflows/pages-on-head.yml",
+          "state": "active",
+          "dispatchable": true,
+          "scheduled": true,
+          "cancels": false,
+          "pages": true,
+          "cause": {
+            "kind": "unknown",
+            "signature": null
+          }
+        },
+        {
+          "id": 118,
+          "name": "pages-on-head-not-startable",
+          "path": ".github/workflows/pages-on-head-not-startable.yml",
+          "state": "active",
+          "dispatchable": false,
+          "pages": true,
+          "cause": {
+            "kind": "unknown",
+            "signature": null
+          }
+        },
+        {
+          "id": 119,
+          "name": "not-pages-on-head",
+          "path": ".github/workflows/not-pages-on-head.yml",
+          "state": "active",
+          "dispatchable": true,
+          "pages": false,
+          "cause": {
+            "kind": "unknown",
+            "signature": null
+          }
         }
       ],
       "runs": {
@@ -973,6 +1011,45 @@
             "triggered_by": "example",
             "url": "https://github.com/example/r/actions/runs/1162"
           }
+        ],
+        "117": [
+          {
+            "id": 1171,
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "failure",
+            "created_at": "2026-10-30T08:00:00Z",
+            "run_attempt": 1,
+            "head_sha": "head000",
+            "triggered_by": "example",
+            "url": "https://github.com/example/r/actions/runs/1171"
+          }
+        ],
+        "118": [
+          {
+            "id": 1181,
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "failure",
+            "created_at": "2026-10-30T08:00:00Z",
+            "run_attempt": 1,
+            "head_sha": "head000",
+            "triggered_by": "example",
+            "url": "https://github.com/example/r/actions/runs/1181"
+          }
+        ],
+        "119": [
+          {
+            "id": 1191,
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "failure",
+            "created_at": "2026-10-30T08:00:00Z",
+            "run_attempt": 1,
+            "head_sha": "head000",
+            "triggered_by": "example",
+            "url": "https://github.com/example/r/actions/runs/1191"
+          }
         ]
       },
       "required_checks": [
@@ -1070,6 +1147,20 @@
           "dispatchable": false,
           "scheduled": true,
           "cancels": true,
+          "cause": {
+            "kind": "unknown",
+            "signature": null
+          }
+        },
+        {
+          "id": 106,
+          "name": "pages-cron-cancel",
+          "path": ".github/workflows/pages-cron-cancel.yml",
+          "state": "active",
+          "dispatchable": true,
+          "scheduled": true,
+          "cancels": true,
+          "pages": true,
           "cause": {
             "kind": "unknown",
             "signature": null
@@ -1219,6 +1310,19 @@
             "head_sha": "older",
             "triggered_by": "example",
             "url": "https://github.com/example/r/actions/runs/1065"
+          }
+        ],
+        "106": [
+          {
+            "id": 1070,
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "failure",
+            "created_at": "2026-10-30T10:00:00Z",
+            "run_attempt": 1,
+            "head_sha": "head111",
+            "triggered_by": "example",
+            "url": "https://github.com/example/r/actions/runs/1070"
           }
         ]
       },

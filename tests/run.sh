@@ -856,6 +856,16 @@ c_check "a retry kogut made already does not use up the fresh run" \
   'w("settled"; "pages-retried") | .action.name == "dispatch" and (.action.reason | contains("pages-artifact-duplicate"))'
 c_check "a Pages deploy is started once per head, and one that cannot be started waits" \
   '[w("settled"; "pages-dispatched", "pages-not-startable") | .action] == [null, null]'
+c_check "a workflow that deploys to Pages and fails on its head is started afresh, never retried" \
+  'w("settled"; "pages-on-head") | .action == {name: "dispatch", reason: "it deploys to Pages, so only a fresh run can deploy: a retry runs its Pages jobs again, which adds a second artifact of the same name"}
+     and .held == null'
+c_check "a Pages workflow without workflow_dispatch gets nothing, and says why" \
+  '[w("settled"; "pages-on-head-not-startable", "pages-not-startable")
+     | .action == null and (.held | contains("Pages") and contains("no workflow_dispatch"))] == [true, true]'
+c_check "a workflow that does not deploy to Pages, or a snapshot from before the flag, is still retried on its head" \
+  '[w("settled"; "not-pages-on-head", "infra-short") | .action.name] == ["rerun", "rerun"]'
+c_check "a schedule that can cancel a run holds back a Pages workflow's fresh run too" \
+  'w("fresh"; "pages-cron-cancel") | .action == null and (.held | contains("cancel-in-progress"))'
 check "the digest names a known cause next to a red workflow, and only a known one" \
   '(.[0].text | contains("[Nightly](https://example/run), 4 in a row: credentials (github-bad-credentials)"))
      and (.[1].text | contains("[Nightly](https://example/run), 4 in a row") and (contains("unknown") | not))' \
