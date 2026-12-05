@@ -985,6 +985,12 @@ check "a plan copied by someone else is no plan" '. == "plan"' \
   "$(needs_of 'base | .comments = [said("mallory"; "2026-11-02T00:00:00Z") + {body: "<!-- kogut-plan -->"}]')"
 check "a comment from kogut without the marker is no plan" '. == "plan"' \
   "$(needs_of 'base | .comments = [said("kogut-agent[bot]"; "2026-11-02T00:00:00Z")]')"
+check "an idea kogut opened becomes a request once the owner labels it" '. == "plan"' \
+  "$(needs_of 'base + {author: {login: "kogut-agent[bot]"}} | .labels += [{name: "kogut-idea"}]')"
+check "kogut labelling its own idea makes no request" '. == "unauthorized"' \
+  "$(needs_of 'base + {author: {login: "kogut-agent[bot]"}} | .labeled = [{actor: "kogut-agent[bot]", at: "2026-11-01T00:00:00Z"}] | .labels += [{name: "kogut-idea"}]')"
+check "the kogut-idea label approves nothing" '. == "owner"' \
+  "$(needs_of 'base | .comments = [plan("2026-11-02T00:00:00Z")] | .labels += [{name: "kogut-idea"}]')"
 
 features_in="$(jq '.policy.feature = {repos: ["alpha"], followup_limit: 8}
   | (.repos[] | select(.name == "alpha")).features = [
@@ -1141,6 +1147,166 @@ check "--state names no repository" 'contains("name none")' "$(agent_plan 2026-1
 check "an unknown mode is refused" 'contains("usage: agent-plan.sh")' "$(agent_plan 2026-10-30T12:30:00Z everything --state)"
 rm -rf "$plan_dir"
 check "the config sets a limit" '.policy.parallel_agents > 0 and (.policy.feature.repos | length) > 0' "$(cat kogut.config.json)"
+
+echo
+echo "ideas"
+idea_policy='{"max_open": 3, "per_run": 2}'
+idea_defs='def idea: {key: "junit-retries", title: "Read retries from JUnit XML", kind: "feature", size: "M",
+                    why: "Gradle users see no retries.", sketch: "Parse the reruns of `testcase`.", files: ["src/junit.ts"]};
+           def mine($n; $state; $key): {number: $n, state: $state, author: {login: "app/kogut-agent"}, body: "x\n<!-- kogut-idea: \($key) -->"};
+           def long($n): [range($n) | "x"] | join("");'
+ideas_of() {
+  jq -cn "$idea_defs [$1]" |
+    jq -c --argjson existing "$(jq -cn "$idea_defs [${2:-}]")" --argjson policy "${3:-$idea_policy}" --arg app kogut-agent \
+      -f scripts/ideas-out.jq 2>&1 || true
+}
+check "an idea goes out with its body rendered, signed and marked" \
+  '.post | length == 1 and (.[0].body | contains("Gradle users see no retries.") and contains("**Sketch**")
+     and contains("- `src/junit.ts`") and contains("Kind: feature. Size: M.") and contains("add the label `kogut-feature`")
+     and endswith("<!-- kogut-idea: junit-retries -->"))' "$(ideas_of 'idea')"
+check "at most per_run go out, and the rest says why" \
+  '([.post[].key] == ["junit-retries", "second"]) and ([.skipped[] | [.key, (.why | startswith("no room: 0 of at most 3 ideas are open"))]] == [["third", true]])' \
+  "$(ideas_of 'idea, idea + {key: "second"}, idea + {key: "third"}')"
+check "open ideas count against max_open" '.open == 2 and .room == 1 and ([.post[].key] == ["junit-retries"])' \
+  "$(ideas_of 'idea, idea + {key: "second"}' 'mine(1; "OPEN"; "x1"), mine(2; "OPEN"; "y1")')"
+check "at the cap nothing goes out" '.room == 0 and .post == []' \
+  "$(ideas_of 'idea' 'mine(1; "OPEN"; "x1"), mine(2; "OPEN"; "y1"), mine(3; "OPEN"; "z1")')"
+check "a closed idea takes no room, and is never proposed again" \
+  '.room == 2 and .post == [] and .skipped == [{key: "junit-retries", title: "Read retries from JUnit XML", why: "already proposed as #4"}]' \
+  "$(ideas_of 'idea' 'mine(4; "CLOSED"; "junit-retries")')"
+check "an issue someone else marked neither counts nor blocks" '.open == 0 and ([.post[].key] == ["junit-retries"])' \
+  "$(ideas_of 'idea' 'mine(5; "OPEN"; "junit-retries") | .author.login = "mallory"')"
+check "a second idea with the same key in one batch is skipped" \
+  '([.post[].title] == ["Read retries from JUnit XML"]) and ([.skipped[].why] == ["a second idea with the same key"])' \
+  "$(ideas_of 'idea, idea + {title: "Other"}')"
+check "without policy.ideas nothing goes out" '.post == [] and .skipped[0].why == "policy.ideas is not set"' \
+  "$(ideas_of 'idea' '' 'null')"
+check "each field is checked" \
+  '[.skipped[].why] == ["the key is not a slug", "the title is not one line of up to 80 characters",
+     "the title is not one line of up to 80 characters", "the kind is not one of feature, tests, ci, dx, docs, refactor",
+     "the size is not S, M or L", "why is empty or longer than 1500 characters",
+     "the sketch is empty or longer than 3000 characters", "files is not a list of up to 20 paths",
+     "files is not a list of up to 20 paths", "an idea is an object"] and .post == []' \
+  "$(ideas_of 'idea + {key: "Bad Key"}, idea + {title: "two\nlines"}, idea + {title: long(81)}, idea + {kind: "chore"},
+               idea + {size: "XL"}, idea + {why: "  "}, idea + {sketch: long(3001)}, idea + {files: "src"},
+               idea + {files: ["a b.ts"]}, "text"')"
+check "an idea carries no HTML comment, which could forge a marker or hide the footer" \
+  '[.skipped[].why] == ["it carries an HTML comment, which would hide the rest of the issue",
+     "it carries an HTML comment, which would hide the rest of the issue"]' \
+  "$(ideas_of 'idea + {sketch: "x <!-- kogut-plan -->"}, idea + {why: "Note <!-- todo"}')"
+check "an idea leaves no code fence open" '[.skipped[].why] == ["it leaves a code fence open"] and ([.post[].key] == ["second"])' \
+  "$(ideas_of 'idea + {sketch: "```sh\nnpm test"}, idea + {key: "second", sketch: "```sh\nnpm test\n```"}')"
+check "backticks across fields, lines or an escape hide no mention" \
+  '[.skipped[].why] | length == 5 and all(. == "it mentions someone with @: a package name goes in backticks")' \
+  "$(ideas_of 'idea + {title: "Add `x", why: "@octocat here", sketch: "y`"}, idea + {why: "Run `npm test\n\n@octocat\n\nthen `x"},
+               idea + {why: "\\`a @octocat`"}, idea + {why: "see `@octocat"}, idea + {why: "thanks.@octocat"}')"
+check "an idea mentions nobody, and a package in backticks or an address is no mention" \
+  '([.skipped[] | [.key, .why]] == [["junit-retries", "it mentions someone with @: a package name goes in backticks"]]) and ([.post[].key] == ["second"])' \
+  "$(ideas_of 'idea + {why: "ask @someone"}, idea + {key: "second", why: "uses `@types/node`, and mail goes to a@example.com", files: ["packages/@scope/x.ts"]}')"
+check "the ideas must be a list" 'contains("the ideas must be a list")' \
+  "$(jq -n '{}' | jq --argjson existing '[]' --argjson policy "$idea_policy" --arg app kogut-agent -f scripts/ideas-out.jq 2>&1 | jq -Rs .)"
+
+scouts_of() { jq -cn '{mode: "ideas", policy: {max_open: 3, per_run: 2}, limit: 3} + ('"$1"')' | jq -c -f scripts/agent-plan.jq; }
+check "a repository with room gets a scout, with its room" \
+  '[.run[] | [.role, .repo, .room, .writes]] == [["scout", "a", 2, false], ["scout", "b", 1, false]] and .waiting == []' \
+  "$(scouts_of '{repos: [{name: "a", enabled: true, open: 0}, {name: "b", enabled: true, open: 2}]}')"
+check "a scout waits at the cap, on hold, without the App, unread or outside the feature lane, and says why" \
+  '.run == [] and ([.waiting[] | [.repo, .why]] == [["c", "3 ideas are open, the most policy.ideas allows"],
+     ["d", "takes no features: policy.feature.repos does not name it"], ["e", "on hold"],
+     ["f", "the kogut App is not installed on f"], ["g", "the open kogut-idea issues could not be read"]])' \
+  "$(scouts_of '{repos: [{name: "c", enabled: true, open: 3}, {name: "d", enabled: false, open: 0},
+     {name: "e", enabled: true, held: "on hold since x", open: 0}, {name: "f", enabled: true, missing: "the kogut App is not installed on f", open: 0},
+     {name: "g", enabled: true, error: "the open kogut-idea issues could not be read", open: 0}]}')"
+check "without policy.ideas no scout runs" '.run == [] and .waiting[0].why == "policy.ideas is not set"' \
+  "$(scouts_of '{policy: null, repos: [{name: "a", enabled: true, open: 0}]}')"
+check "a scout's room stops at 10, the most the workflow takes" '.run[0].room == 10' \
+  "$(scouts_of '{policy: {max_open: 50, per_run: 20}, repos: [{name: "a", enabled: true, open: 0}]}')"
+check "the other modes plan no scouts" '[.run[].role, .waiting[].role] | index("scout") == null' \
+  "$(plan_of '{mode: "sweep", repos: '"$every"', holds: {}, busy: {}, limit: 3}')"
+
+scout_dir="$(mktemp -d)"
+mkdir "$scout_dir/bin"
+cp -R scripts kogut.config.json "$scout_dir/"
+cat >>"$scout_dir/scripts/lib.sh" <<'EOF'
+kogut_app_missing() { [ "$1" = restful-booker-api-testing ] || return 1; echo "the kogut App is not installed on $1"; }
+EOF
+cat >"$scout_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"repos/AKogut/flakemetry/issues?state=open&labels=kogut-idea&creator=kogut-agent%5Bbot%5D"*) printf '1\n2\n3\n' ;;
+  *"repos/AKogut/playwright-ecommerce-framework/issues"*) exit 1 ;;
+esac
+EOF
+chmod +x "$scout_dir/bin/gh"
+echo '{"repos": {"ai-flaky-test-triage": {"since": "2026-12-01"}}}' >"$scout_dir/hold.json"
+scout_plan() { KOGUT_HOLD_FILE="$scout_dir/hold.json" PATH="$scout_dir/bin:$PATH" "$scout_dir/scripts/agent-plan.sh" ideas "$@" 2>&1 | jq -Rs .; }
+check "agent-plan.sh ideas reads each repository in the feature lane, and plans a scout where there is room" \
+  'fromjson | ([.run[] | [.repo, .room]] == [["mobile-task-manager-automation", 2]])
+     and ([.waiting[] | [.repo, .why]] == [["ai-agentic-workflow", "takes no features: policy.feature.repos does not name it"],
+       ["ai-flaky-test-triage", "on hold"], ["ephemeral-k8s-test-envs", "takes no features: policy.feature.repos does not name it"],
+       ["flakemetry", "3 ideas are open, the most policy.ideas allows"],
+       ["playwright-ecommerce-framework", "the open kogut-idea issues could not be read"],
+       ["restful-booker-api-testing", "the kogut App is not installed on restful-booker-api-testing"]])' "$(scout_plan)"
+check "it plans only the repositories named" 'fromjson | [.run[].repo, .waiting[].repo] == ["flakemetry"]' "$(scout_plan flakemetry)"
+check "it never plans from the snapshot" 'contains("never the snapshot")' "$(scout_plan --state)"
+check "and takes only repositories kogut watches" 'contains("is not in kogut.config.json")' "$(scout_plan elsewhere)"
+rm -rf "$scout_dir"
+
+propose_dir="$(mktemp -d)"
+mkdir -p "$propose_dir/bin" "$propose_dir/.kogut/outbox/ideas"
+cp -R scripts kogut.config.json "$propose_dir/"
+cat >>"$propose_dir/scripts/lib.sh" <<'EOF'
+kogut_app_token() { echo test-token; }
+kogut_scan() { cat >/dev/null; }
+EOF
+cat >"$propose_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "${GH_TOKEN:-no-token} $(tr '\n' ' ' <<<"$*")" >>"$GH_LOG"
+case "$*" in
+  "api --paginate repos/AKogut/"*"/issues?state=all&labels=kogut-idea&creator=kogut-agent%5Bbot%5D&per_page=100 "*)
+    jq -cn '{number: 4, state: "closed", author: {login: "kogut-agent[bot]"}, body: "<!-- kogut-idea: old-idea -->"},
+            {number: 5, state: "open", author: {login: "kogut-agent[bot]"}, body: "<!-- kogut-idea: open-idea -->"}' ;;
+  "api repos/"*"/labels/"*) exit 1 ;;
+  "api -X POST repos/"*"/issues --input -"*) cat >>"$GH_BODIES"; echo '#7 https://github.test/7' ;;
+esac
+EOF
+chmod +x "$propose_dir/bin/gh"
+jq -n "$idea_defs"' [idea + {key: "old-idea"}, idea + {key: "new-one"}, idea + {key: "another"}, idea + {key: "third"}]' \
+  >"$propose_dir/.kogut/outbox/ideas/flakemetry.json"
+propose() {
+  : >"$propose_dir/gh.log"
+  : >"$propose_dir/bodies"
+  GH_LOG="$propose_dir/gh.log" GH_BODIES="$propose_dir/bodies" KOGUT_HOLD_FILE="${HOLD:-/nonexistent}" PATH="$propose_dir/bin:$PATH" \
+    "$propose_dir/scripts/propose-ideas.sh" "$@" 2>&1 | jq -Rs .
+}
+check "a dry run shows what would go out and what is skipped, and sends nothing" \
+  'contains("2 idea(s) for https://github.com/AKogut/flakemetry") and contains("1 open, room for 2") and contains("--- Read retries")
+     and contains("skipped old-idea: already proposed as #4") and contains("skipped third: no room") and contains("not sent: --dry-run")' \
+  "$(propose flakemetry --dry-run)"
+check "and leaves the outbox and GitHub alone" '.outbox and .posts == 0' \
+  "$(jq -n --argjson outbox "$(if [ -s "$propose_dir/.kogut/outbox/ideas/flakemetry.json" ]; then echo true; else echo false; fi)" \
+     --argjson posts "$(grep -c POST "$propose_dir/gh.log" || true)" '{$outbox, $posts}')"
+propose_out="$(propose flakemetry)"
+check "a real run proposes the ideas with room, as the App" \
+  '([scan("proposed #7 https://github.test/7: ")] | length == 2) and contains("skipped old-idea: already proposed as #4")' "$propose_out"
+check "every write carries the App's token" \
+  'split("\n") | map(select(contains("POST"))) | length == 3 and all(startswith("test-token "))' "$(jq -Rs . "$propose_dir/gh.log")"
+check "each issue carries kogut-idea and nothing else" \
+  '[.[] | .labels] == [["kogut-idea"], ["kogut-idea"]] and ([.[] | .body | endswith("<!-- kogut-idea: new-one -->") or endswith("<!-- kogut-idea: another -->")] | all)' \
+  "$(jq -s . "$propose_dir/bodies")"
+check "the outbox is filed away once sent, with only what was skipped" '. == ["old-idea", "third"]' \
+  "$(jq -c '[.[].key]' "$propose_dir/.kogut/sent/"*-ideas-flakemetry.json)"
+check "and is gone from the outbox" '. == true' \
+  "$(if [ ! -e "$propose_dir/.kogut/outbox/ideas/flakemetry.json" ] && ls "$propose_dir/.kogut/sent/"*-ideas-flakemetry.json >/dev/null 2>&1; then echo true; else echo false; fi)"
+check "a run with nothing to send says so" 'contains("no ideas to propose")' "$(propose flakemetry)"
+check "a repository outside the feature lane takes no ideas" 'contains("ai-agentic-workflow takes no ideas")' \
+  "$(propose ai-agentic-workflow --dry-run)"
+echo '{"repos": {"flakemetry": {"since": "2026-12-01"}}}' >"$propose_dir/hold.json"
+check "a hold stops it, dry runs included" 'contains("flakemetry is on hold since 2026-12-01")' \
+  "$(HOLD="$propose_dir/hold.json" propose flakemetry --dry-run)"
+rm -rf "$propose_dir"
+check "proposing ideas needs approval" '.permissions.ask | index("Bash(./scripts/propose-ideas.sh:*)") != null' "$(cat .claude/settings.json)"
+check "the config proposes ideas, a few at a time" '.policy.ideas.max_open > 0 and .policy.ideas.per_run > 0' "$(cat kogut.config.json)"
 
 echo
 echo "hold"
@@ -2314,13 +2480,13 @@ front() { awk 'NR == 1 && /^---$/ { on = 1; next } on && /^---$/ { exit } on' "$
 for agent in .claude/agents/*.md; do
   check "$(basename "$agent" .md) runs with dontAsk, so it never asks" 'test("(?m)^permissionMode: dontAsk$")' "$(front "$agent")"
 done
-for agent in kogut-reviewer kogut-upgrade-reviewer kogut-ci-doctor; do
+for agent in kogut-reviewer kogut-upgrade-reviewer kogut-ci-doctor kogut-scout; do
   check "$agent has no tool that edits" '(capture("(?m)^tools: (?<t>.*)$").t | test("Edit|Write|NotebookEdit") | not)' \
     "$(front ".claude/agents/$agent.md")"
 done
 agents="$(find .claude/agents -name '*.md' -exec basename {} .md \; | jq -Rsc 'split("\n") | map(select(. != "")) | sort')"
 check "the workflow starts every agent defined next to it, and no other" \
-  '([.w | scan("agentType: .([a-z-]+).") | .[0]] | unique) == .a and (.a | length) == 4' \
+  '([.w | scan("agentType: .([a-z-]+).") | .[0]] | unique) == .a and (.a | length) == 5' \
   "$(jq -n --rawfile w .claude/workflows/kogut-agents.js --argjson a "$agents" '{w: $w, a: $a}')"
 check "the workflow is the one the skill names" '.[0] | test("name: .kogut-agents.")' \
   "$(jq -n --rawfile w .claude/workflows/kogut-agents.js '[$w]')"

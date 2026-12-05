@@ -1,10 +1,11 @@
 export const meta = {
   name: 'kogut-agents',
-  description: 'Run the agents agent-plan.sh put in run: ci-doctors, upgrade reviewers and fixers, a reviewer per change, at most limit at once',
+  description: 'Run the agents agent-plan.sh put in run: ci-doctors, upgrade reviewers, scouts and fixers, a reviewer per change, at most limit at once',
   whenToUse: 'From /kogut only, with the plan ./scripts/agent-plan.sh printed as args',
   phases: [
     { title: 'Diagnose', detail: 'one kogut-ci-doctor per red workflow' },
     { title: 'Upgrades', detail: 'one kogut-upgrade-reviewer per major or shared update' },
+    { title: 'Scout', detail: 'one kogut-scout per repository with room for ideas' },
     { title: 'Prepare', detail: 'one kogut-fixer per follow-up, task or feature' },
     { title: 'Review', detail: 'one kogut-reviewer per change a fixer left' },
   ],
@@ -17,6 +18,7 @@ const PACKAGE = /^[@A-Za-z0-9._/-]+$/
 const VERSION = /^[A-Za-z0-9.+-]+$/
 const LANES = { task: ['start'], feature: ['plan', 'build'], 'follow-up': ['fix-ci', 'answer', 'refresh'] }
 const CAUSES = ['credentials', 'infra', 'external', 'unknown']
+const KINDS = ['feature', 'tests', 'ci', 'dx', 'docs', 'refactor']
 
 const PREPARED = {
   type: 'object',
@@ -74,6 +76,29 @@ const UPGRADE = {
   required: ['breaking', 'verdicts'],
 }
 
+const IDEAS = {
+  type: 'object',
+  properties: {
+    ideas: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          title: { type: 'string' },
+          kind: { type: 'string', enum: KINDS },
+          size: { type: 'string', enum: ['S', 'M', 'L'] },
+          why: { type: 'string' },
+          sketch: { type: 'string' },
+          files: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['key', 'title', 'kind', 'size', 'why', 'sketch', 'files'],
+      },
+    },
+  },
+  required: ['ideas'],
+}
+
 const parse = text => {
   try {
     return JSON.parse(text)
@@ -98,6 +123,9 @@ const valid = w => {
       typeof w.to === 'string' && VERSION.test(w.to)
     return w.writes === false && named && Array.isArray(w.prs) && w.prs.length > 0 && w.prs.every(prOk)
   }
+  if (w.role === 'scout') {
+    return w.writes === false && repoOk(w.repo) && Number.isInteger(w.room) && w.room >= 1 && w.room <= 10
+  }
   if (w.role === 'fixer') {
     const needs = Object.keys(LANES).includes(w.lane) ? LANES[w.lane] : []
     const kind = w.lane === 'follow-up' ? 'pull' : 'issues'
@@ -109,19 +137,27 @@ const valid = w => {
 
 const given = typeof args === 'string' ? parse(args) : args
 const plan = given !== null && typeof given === 'object' && !Array.isArray(given) ? given : {}
-const run = Array.isArray(plan.run) ? plan.run : []
+const entries = Array.isArray(plan.run) ? plan.run : []
 const limit = plan.limit
 
-if (!Number.isInteger(limit) || limit < 1 || limit > 16 || run.length === 0 || !run.every(valid)) {
-  return { refused: 'args must be the plan ./scripts/agent-plan.sh printed, with a limit and at least one entry in run', results: [] }
+if (!Number.isInteger(limit) || limit < 1 || limit > 16 || entries.length === 0) {
+  return { refused: 'args must be the plan ./scripts/agent-plan.sh printed, with a limit and at least one entry in run', results: [], skipped: [] }
 }
+const run = entries.filter(valid)
+const skipped = entries.filter(w => !valid(w)).map(entry => ({
+  entry,
+  why: entry !== null && typeof entry === 'object' && typeof entry.role === 'string'
+    ? `not a ${entry.role.slice(0, 40)} entry that agent-plan.sh prints`
+    : 'not an entry that agent-plan.sh prints',
+}))
 const writers = run.filter(w => w.writes).map(w => w.repo)
 if (new Set(writers).size !== writers.length) {
-  return { refused: 'two entries that write in one repository; agent-plan.sh starts one writer per repository', results: [] }
+  return { refused: 'two entries that write in one repository; agent-plan.sh starts one writer per repository', results: [], skipped }
 }
 if (run.filter(w => w.role === 'fixer').length > limit) {
-  return { refused: `more fixers than the limit of ${limit} per run`, results: [] }
+  return { refused: `more fixers than the limit of ${limit} per run`, results: [], skipped }
 }
+skipped.forEach(s => log(`skipped: ${s.why}`))
 
 const prList = w => w.prs.map(p => `${p.repo} #${p.number}: ${p.url}`).join('; ')
 
@@ -132,6 +168,9 @@ const brief = w => {
   if (w.role === 'upgrade-reviewer') {
     const what = w.package === null ? 'the major update these PRs carry' : `${w.package} going to ${w.to}`
     return `Review ${what}, for these Dependabot PRs: ${prList(w)}.`
+  }
+  if (w.role === 'scout') {
+    return `Propose up to ${w.room} ideas for ${w.repo}.`
   }
   if (w.lane === 'follow-up') {
     return `Follow up kogut's PR #${w.number} in ${w.repo}: ${w.url}. It needs ${w.needs}.`
@@ -146,6 +185,7 @@ const reviewBrief = (w, p) => w.lane === 'follow-up'
 
 const name = w => w.role === 'fixer' ? `${w.lane} ${w.repo}#${w.number}`
   : w.role === 'ci-doctor' ? `diagnose ${w.repo} ${w.path.split('/').pop()}`
+  : w.role === 'scout' ? `ideas ${w.repo}`
   : `upgrade ${w.key}`
 
 const work = async w => {
@@ -155,6 +195,10 @@ const work = async w => {
   }
   if (w.role === 'upgrade-reviewer') {
     const result = await agent(brief(w), { agentType: 'kogut-upgrade-reviewer', phase: 'Upgrades', label: name(w), schema: UPGRADE })
+    return { ...w, result, review: null }
+  }
+  if (w.role === 'scout') {
+    const result = await agent(brief(w), { agentType: 'kogut-scout', phase: 'Scout', label: name(w), schema: IDEAS })
     return { ...w, result, review: null }
   }
   const result = await agent(brief(w), { agentType: 'kogut-fixer', phase: 'Prepare', label: name(w), schema: PREPARED })
@@ -185,4 +229,4 @@ const worker = async () => {
 }
 await Promise.all(Array.from({ length: Math.min(limit, run.length) }, worker))
 
-return { refused: null, results: results.map((r, i) => r || { ...run[i], result: null, review: null }) }
+return { refused: null, results: results.map((r, i) => r || { ...run[i], result: null, review: null }), skipped }
