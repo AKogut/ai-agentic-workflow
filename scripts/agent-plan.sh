@@ -38,8 +38,9 @@ if [ "$mode" = ideas ]; then
     # shellcheck disable=SC2016 # these are jq's variables
     entries="$(jq -c --arg name "$repo" --argjson enabled "$enabled" --arg held "$held" --arg missing "$missing" \
       --argjson open "$open" --arg error "$error" \
-      '. + [{name: $name, enabled: $enabled, held: ($held | select(. != "")), missing: ($missing | select(. != "")),
-             open: $open, error: ($error | select(. != ""))}]' <<<"$entries")"
+      'def given: if . == "" then null else . end;
+       . + [{name: $name, enabled: $enabled, held: ($held | given), missing: ($missing | given), open: $open, error: ($error | given)}]' \
+      <<<"$entries")"
   done
   # shellcheck disable=SC2016 # these are jq's variables
   jq -n --argjson repos "$entries" --argjson policy "$(jq -c '.policy.ideas // null' "$KOGUT_CONFIG")" --argjson limit "$limit" \
