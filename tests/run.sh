@@ -1249,12 +1249,12 @@ EOF
 chmod +x "$issues_dir/bin/gh"
 issues_status=0
 issues_out="$(GH_LOG="$issues_log" KOGUT_HOLD_FILE=/nonexistent PATH="$issues_dir/bin:$PATH" \
-  "$issues_dir/scripts/issues.sh" mobile-task-manager-automation flakemetry 2>&1)" || issues_status=$?
+  "$issues_dir/scripts/issues.sh" mobile-task-manager-automation ephemeral-k8s-test-envs 2>&1)" || issues_status=$?
 check "a real run finishes and opens the issue in each repository" \
   '.status == 0 and ([.out | scan("opened #1")] | length == 2)' \
   "$(jq -cn --argjson status "$issues_status" --arg out "$issues_out" '{$status, $out}')"
 check "the feature label is asked for only where features are on" \
-  'contains("mobile-task-manager-automation/labels/kogut-feature") and (contains("flakemetry/labels/kogut-feature") | not)' \
+  'contains("mobile-task-manager-automation/labels/kogut-feature") and (contains("ephemeral-k8s-test-envs/labels/kogut-feature") | not)' \
   "$(jq -Rs . "$issues_log")"
 check "every call carries the App's token" \
   'split("\n") | map(select(. != "")) | length > 0 and all(startswith("test-token "))' \
