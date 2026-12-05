@@ -6,7 +6,7 @@ Each decision below shaped kogut, with the reason for it. The rules themselves a
 
 | Decision | Why |
 |---|---|
-| Runs locally in Claude Code, on demand | It runs on my Claude subscription and needs no API key or server. Approvals stay interactive. |
+| Runs locally in Claude Code, on demand | It runs on my Claude subscription and needs no API key or server. A permission hook answers every prompt, so a run finishes without me. |
 | A daily digest without the model | kogut only works when it is started, so a draft whose hold date had passed once sat unnoticed for six days. A launchd job now posts each repository's state every morning with `jq`, spending no tokens and changing nothing on GitHub. |
 | Unattended merges for one narrow tier | Five `@types/node` patches should not wait for me to come back at a given hour. A launchd job with no model merges patches to direct dev dependencies past the cooldown, when the title and Dependabot's own commit metadata both say so and the default branch is green. I gave up reviewing those, knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
 | Bash, `gh` and `jq`, no runtime dependencies | The work is API calls and JSON. The scripts stay compatible with the bash 3.2 that ships with macOS. |
@@ -21,7 +21,7 @@ Each decision below shaped kogut, with the reason for it. The rules themselves a
 | Reading as the App is an opt-in | My login carries the admin bypass, and over SSH `gh` cannot reach the keychain. A read-only token of the App has neither problem but reads only what I granted, so a section it cannot read says so instead of reading it another way. |
 | A stop switch in code, not in a note | When I work in a repository, kogut stays out. `hold.sh` makes every writing script refuse it, and a damaged switch holds everything rather than nothing. |
 | kogut watches itself, but never its permissions | A fix PR here can change kogut's scripts and skill, which I review like any fix. No kogut PR may change a `.claude/settings.json`, an agent or a workflow, here or anywhere: what an agent may run, which tools it has and how many start are mine to set, by hand. |
-| Agents prepare in parallel, one session acts | Several tasks at once save my time, but an agent that acts on its own would spend my approval. The planner and a saved workflow decide in code what runs at once, agents run with `dontAsk`, a reviewer reads each diff, and I approve every call from one place. |
+| Agents prepare in parallel, one session acts | Several tasks at once save my time, but an agent that acts on its own would spend my approval. The planner and a saved workflow decide in code what runs at once, agents run with `dontAsk`, a reviewer reads each diff, and one session acts. |
 | Features need a plan I approved | A feature takes judgement, so it goes through its own lane: a plan on the issue, code only after my label, and a draft PR that CI alone has run. It stays small enough to review, and I merge it. |
 
 ## How it handles what it reads
