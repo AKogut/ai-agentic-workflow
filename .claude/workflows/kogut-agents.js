@@ -137,19 +137,27 @@ const valid = w => {
 
 const given = typeof args === 'string' ? parse(args) : args
 const plan = given !== null && typeof given === 'object' && !Array.isArray(given) ? given : {}
-const run = Array.isArray(plan.run) ? plan.run : []
+const entries = Array.isArray(plan.run) ? plan.run : []
 const limit = plan.limit
 
-if (!Number.isInteger(limit) || limit < 1 || limit > 16 || run.length === 0 || !run.every(valid)) {
-  return { refused: 'args must be the plan ./scripts/agent-plan.sh printed, with a limit and at least one entry in run', results: [] }
+if (!Number.isInteger(limit) || limit < 1 || limit > 16 || entries.length === 0) {
+  return { refused: 'args must be the plan ./scripts/agent-plan.sh printed, with a limit and at least one entry in run', results: [], skipped: [] }
 }
+const run = entries.filter(valid)
+const skipped = entries.filter(w => !valid(w)).map(entry => ({
+  entry,
+  why: entry !== null && typeof entry === 'object' && typeof entry.role === 'string'
+    ? `not a ${entry.role.slice(0, 40)} entry that agent-plan.sh prints`
+    : 'not an entry that agent-plan.sh prints',
+}))
 const writers = run.filter(w => w.writes).map(w => w.repo)
 if (new Set(writers).size !== writers.length) {
-  return { refused: 'two entries that write in one repository; agent-plan.sh starts one writer per repository', results: [] }
+  return { refused: 'two entries that write in one repository; agent-plan.sh starts one writer per repository', results: [], skipped }
 }
 if (run.filter(w => w.role === 'fixer').length > limit) {
-  return { refused: `more fixers than the limit of ${limit} per run`, results: [] }
+  return { refused: `more fixers than the limit of ${limit} per run`, results: [], skipped }
 }
+skipped.forEach(s => log(`skipped: ${s.why}`))
 
 const prList = w => w.prs.map(p => `${p.repo} #${p.number}: ${p.url}`).join('; ')
 
@@ -221,4 +229,4 @@ const worker = async () => {
 }
 await Promise.all(Array.from({ length: Math.min(limit, run.length) }, worker))
 
-return { refused: null, results: results.map((r, i) => r || { ...run[i], result: null, review: null }) }
+return { refused: null, results: results.map((r, i) => r || { ...run[i], result: null, review: null }), skipped }
