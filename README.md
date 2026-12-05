@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>An AI maintenance agent for my GitHub portfolio, built on Claude Code.</b><br>
-  Code makes every decision that needs no judgement, the model judges only what code can't, and I approve every write.
+  Code makes every decision that needs no judgement, the model judges only what code can't, and every write goes through a script that checks the rules again. It runs unattended: a permission hook answers every prompt and refuses the critical ones.
 </p>
 
 <p align="center">
@@ -110,13 +110,14 @@ Each repository gets a report on every run, even when nothing needs doing, so a 
 
 | Lane | Started by | What kogut does | Who merges |
 |---|---|---|---|
-| **Sweep** `/kogut` | me, on demand | merges what the gate calls ready, retries or re-enables workflows, keeps the issues, posts the reports | kogut, with my approval per call |
+| **Sweep** `/kogut` | me, on demand | merges what the gate calls ready, retries or re-enables workflows, keeps the issues, posts the reports | kogut, only what the gate in code calls ready |
 | **Fix** `/kogut fix` | me, naming the problem | the smallest change, as a PR from a worktree | me |
 | **Task** `kogut-task` | my label on an issue | maintenance or a migration: a PR, or an answer on the issue | me |
 | **Feature** `kogut-feature` | my label, then `kogut-plan-approved` | a plan first, code only after I approve it, as a draft PR that only CI runs | me |
+| **Ideas** `/kogut ideas` | me, on demand | a scout per repository in the feature lane proposes a few ideas as `kogut-idea` issues | nothing to merge: my `kogut-feature` label sends one to the feature lane |
 | **Daily job** | launchd at 09:00 | the unattended patch tier, then the digest, with no model | the job, within that tier |
 
-kogut also takes on two kinds of its own issues without a label: critical and high alerts that no open Dependabot PR fixes, and a major bump that needs a migration. I still approve and merge every PR.
+kogut also takes on two kinds of its own issues without a label: critical and high alerts that no open Dependabot PR fixes, and a major bump that needs a migration. I still merge every PR kogut opens.
 
 ## Agents in parallel
 
@@ -130,10 +131,11 @@ flowchart LR
     direction TB
     d["kogut-ci-doctor<br/>one per red workflow"]
     u["kogut-upgrade-reviewer<br/>one per major or shared update"]
+    s["kogut-scout<br/>ideas, on demand"]
     f["kogut-fixer<br/>follow-ups, tasks, features"] --> r["kogut-reviewer<br/>reads each diff"]
   end
   main["kogut, the main session<br/>merges, retries, dry runs,<br/>reports"]
-  owner(["I approve each call"])
+  owner(["permission hook<br/>approves, refuses the critical"])
   plan --> wf --> agents --> main --> owner
 ```
 
@@ -141,20 +143,21 @@ flowchart LR
 |---|---|---|---|
 | [`kogut-ci-doctor`](.claude/agents/kogut-ci-doctor.md) | a red workflow on a default branch | the cause, the evidence, the smallest fix, whether a retry helps | no |
 | [`kogut-upgrade-reviewer`](.claude/agents/kogut-upgrade-reviewer.md) | a major, majors split across PRs, or one update in several repositories | the breaking changes, and per PR `merge` or `owner` with what is affected | no |
+| [`kogut-scout`](.claude/agents/kogut-scout.md) | one repository in the feature lane, with `/kogut ideas` | a few ideas, each with why, a sketch and the files it would touch | no |
 | [`kogut-fixer`](.claude/agents/kogut-fixer.md) | a kogut PR that is red, has my review or conflicts; a task; a feature | a change in a worktree, a comment, an answer or a plan | its own worktree |
 | [`kogut-reviewer`](.claude/agents/kogut-reviewer.md) | each change a fixer left | what would make me reject it | no |
 
 - **The planner decides, in code.** [`agent-plan.jq`](scripts/agent-plan.jq) gives every red workflow with a file in `.github/workflows/` a doctor and every major or shared update a reviewer. Fixers get at most one piece of work that writes per repository, because two writers would fight over a lockfile and a base, and `policy.parallel_agents` caps them per run. Held repositories wait.
 - **A saved workflow starts the agents.** [`kogut-agents.js`](.claude/workflows/kogut-agents.js) takes the plan as its input, checks every entry again, and runs at most a few agents at once. Each review starts as soon as its fixer is done.
-- **Agents prepare, they never act.** Every role runs with `permissionMode: dontAsk`, so a call that needs my approval is refused, not asked. Only the fixer edits, in its own worktree, and the reviewer reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
-- **One session acts.** The main session shows me every diff with the reviewer's findings, then runs the real calls, each one approved.
+- **Agents prepare, they never act.** Every role runs with `permissionMode: dontAsk`, so a call an `ask` rule covers is refused, not asked, and in auto mode, where the session's mode overrides theirs, my permission hook denies them instead. Only the fixer edits, in its own worktree, and the reviewer reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
+- **One session acts.** The main session reads every diff with the reviewer's findings, runs the real calls and reports them. Nothing waits for me.
 - **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/agents/` or `.claude/workflows/` is refused before anything leaves the machine.
 
 ## Security model
 
 kogut reads text written by strangers. Dependabot copies upstream release notes into its PRs verbatim, and CI logs can contain anything. The design assumes that text is hostile.
 
-- **Least privilege.** [`.claude/settings.json`](.claude/settings.json) allows only read-only commands and the kogut scripts. Merges, PRs, issue changes, `git push`, a `gh api` call that writes and a `curl` that sends data all need my approval. Repository edits and `gh pr merge --admin` are denied.
+- **Least privilege.** [`.claude/settings.json`](.claude/settings.json) allows only read-only commands and the kogut scripts. Merges, PRs, issue changes, `git push`, a `gh api` call that writes and a `curl` that sends data are `ask` rules: my permission hook approves them for the main session, denies them to kogut's agents, and refuses a short critical list outright (a force-push, a deleted repository, secrets, `--admin`, a lifted hold). Repository edits and `gh pr merge --admin` are denied.
 - **Its own identity.** The GitHub App can write code, PRs, issues and workflow files in the repositories it watches, and nothing else. A script that writes refuses to run without the App's token rather than fall back to mine. Reads can use a read-only App token too, as an opt-in.
 - **Policy in code.** The model can hold a PR back but cannot merge past a blocker, and the rules are covered by [tests](tests/run.sh).
 - **Secrets stay local.** Discord webhooks live in a gitignored `.env` the model may not read, and the App's private key lives outside the repository with mode 600. [`notify.sh`](scripts/notify.sh) never prints a URL.
@@ -168,10 +171,10 @@ The full threat table is in [SECURITY.md](SECURITY.md).
 
 | Decision | Why |
 |---|---|
-| Runs locally in Claude Code, on demand | It runs on my Claude subscription and needs no API key or server. Approvals stay interactive. |
+| Runs locally in Claude Code, on demand | It runs on my Claude subscription and needs no API key or server. A permission hook answers every prompt, so a run finishes without me. |
 | Approvals are permission prompts | A sentence in a prompt can be argued with. An `ask` rule in the harness cannot. |
 | A GitHub App instead of my token | The history shows what the agent did and what I did. The App holds only the permissions kogut needs and cannot bypass a ruleset. |
-| Agents prepare in parallel, one session acts | An agent that acts on its own would spend my approval. Code decides what runs at once, a reviewer reads each diff, and I approve every call from one place. |
+| Agents prepare in parallel, one session acts | An agent that acts on its own would spend my approval. Code decides what runs at once, a reviewer reads each diff, and one session acts. |
 | Unattended merges for one narrow tier | Patches to direct dev dependencies past the cooldown merge without me, from a launchd job with no model. I gave up reviewing those knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
 | Logs are read for a name, never carried | A log is untrusted text, so it is reduced to a signature's name from a table of real failures, and nothing else reaches a report or an issue. |
 
@@ -210,6 +213,7 @@ The watched repositories, their local clones and the policy numbers are in [`kog
 | `/kogut analyze` | Prints the report in the terminal only |
 | `/kogut fix flakemetry <what>` | Opens one fix as a pull request from `kogut-agent[bot]` |
 | `/kogut tasks` | Takes on the issues I labelled `kogut-task` or `kogut-feature`, several repositories at once |
+| `/kogut ideas` | Proposes ideas for the repositories in the feature lane, as issues I can label `kogut-feature` |
 | `/kogut progress` | Reports what kogut did in the last 7 days next to what I did (`--days N` or `--since YYYY-MM-DD` for another window) |
 
 To run it from any directory:
@@ -223,7 +227,7 @@ kogut() { (cd ~/GitHub/ai-agentic-workflow && claude "/kogut $*"); }
 ```
 .claude/
   skills/kogut/SKILL.md       the procedure /kogut follows: the judgement half
-  agents/                     ci-doctor, upgrade-reviewer, fixer and reviewer, run in parallel
+  agents/                     ci-doctor, upgrade-reviewer, scout, fixer and reviewer, run in parallel
   workflows/kogut-agents.js   runs the planned agents, a few at once, a reviewer per change
   settings.json               what the model may run, must ask for, never runs
 scripts/                      the deterministic half: collection, policy and every action
@@ -236,7 +240,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 |---|---|
 | Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq) |
 | Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
-| Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq) |
+| Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq), [`ideas.jq`](scripts/ideas.jq), [`propose-ideas.sh`](scripts/propose-ideas.sh) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |
 | Reports | [`notify.sh`](scripts/notify.sh), [`digest.sh`](scripts/digest.sh), [`digest.jq`](scripts/digest.jq), [`summary.jq`](scripts/summary.jq), [`progress.sh`](scripts/progress.sh), [`progress.jq`](scripts/progress.jq) |
 | Operations | [`daily.sh`](scripts/daily.sh), [`digest-schedule.sh`](scripts/digest-schedule.sh), [`hold.sh`](scripts/hold.sh), [`app.sh`](scripts/app.sh), [`lib.sh`](scripts/lib.sh), [`repo.sh`](scripts/repo.sh), [`failed-log.sh`](scripts/failed-log.sh) |
@@ -309,6 +313,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
 - [x] **Refreshing its own PRs:** a kogut PR in conflict gets the base merged in, by a commit the branch fast-forwards to
 - [x] **Agents in parallel:** a fixer per task and a reviewer per change, started by a saved workflow, preparing only, with every write approved from one session
 - [x] **One agent, a team behind it:** the sweep hands red workflows to doctors, upgrades to reviewers, and follow-ups and labelled tasks to fixers, all planned in code
+- [x] **Unattended:** a permission hook answers every prompt, refuses the critical ones and kogut's own agents, so a run finishes without me
+- [x] **Ideas:** a scout per repository proposes ideas as issues, and only my label sends one to the feature lane
 
 </details>
 

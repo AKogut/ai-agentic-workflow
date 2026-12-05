@@ -1,3 +1,5 @@
+include "ideas" {search: "./"};
+
 def rank:
   if .role == "ci-doctor" then 0
   elif .role == "upgrade-reviewer" then 1
@@ -35,6 +37,21 @@ def fixers($r; $mode):
          | {role: "fixer", lane: "feature", repo: $r, number, url, needs, auto: false, writes: (.needs == "build")}]
      end);
 
+def scouts:
+  .policy as $policy | .limit as $limit
+  | [.repos[]
+      | (if .enabled | not then "takes no features: policy.feature.repos does not name it"
+         elif .held then "on hold"
+         elif ($policy | type) != "object" then "policy.ideas is not set"
+         elif .missing then .missing
+         elif .error then .error
+         else null end) as $why
+      | (if $why == null then [ideas_room(.open; $policy), 10] | min else 0 end) as $room
+      | {role: "scout", repo: .name, room: $room, writes: false,
+         why: ($why // (if $room == 0 then "\(.open) ideas are open, the most policy.ideas allows" else null end))}]
+  | {run: [.[] | select(.why == null) | del(.why)], waiting: [.[] | select(.why != null) | del(.room)], limit: $limit};
+
+if .mode == "ideas" then scouts else
 .mode as $mode | .holds as $holds | .busy as $busy | .limit as $limit
 | [(.shared_updates // [])[] | "\(.package)@\(.to)"] as $shared
 | [.repos[] | select(.error | not)] as $repos
@@ -62,3 +79,4 @@ def fixers($r; $mode):
       + [$readers[], $fixers[] | select(.why != null)] | map(del(.auto))),
     limit: $limit
   }
+end
