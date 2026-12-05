@@ -775,19 +775,29 @@ def health($runs):
 # A run on an older commit says nothing about the current one, and GitHub retries
 # nothing older than 30 days, so then a workflow that can be started by hand runs
 # again at the head, once per head.
-# A failed Pages deploy is never retried: a retry uploads a second artifact of the
-# same name, which actions/deploy-pages refuses, so only a fresh run can deploy.
+# A workflow that deploys to Pages is never retried, and neither is a failed Pages
+# deploy: a retry of the failed jobs runs the jobs that depend on them as well, so
+# it uploads a second artifact of the same name, which actions/deploy-pages
+# refuses, and only a fresh run can deploy.
 # It is started by hand at the head, once per head, even after a retry someone
 # made already, and a workflow that cannot be started waits for its next run.
 def fresh_run_only: ["pages-artifact-missing", "pages-artifact-duplicate"];
 
+def fresh_run_reason($w):
+  if ($w.cause.signature // "" | IN(fresh_run_only[])) then
+    "a Pages deploy failed (\($w.cause.signature)), and only a fresh run can deploy: a retry adds a second artifact of the same name"
+  elif $w.pages == true then
+    "it deploys to Pages, so only a fresh run can deploy: a retry runs its Pages jobs again, which adds a second artifact of the same name"
+  else null end;
+
 def ci_action($w; $runs; $head_sha; $app; $p):
   $w.health as $h | $h.latest as $run
   | [$runs[] | select(.head_sha == $head_sha and (.triggered_by // "" | is_app($app)))] as $mine
+  | fresh_run_reason($w) as $fresh
   | if $head_sha == null or $run == null or any($runs[]; .status != "completed") then null
-    elif ($w.cause.signature // "" | IN(fresh_run_only[])) then
+    elif $fresh != null then
       (if $w.dispatchable and ([$mine[] | select(.event == "workflow_dispatch")] == []) then
-         {name: "dispatch", reason: "a Pages deploy failed (\($w.cause.signature)), and only a fresh run can deploy: a retry adds a second artifact of the same name"}
+         {name: "dispatch", reason: $fresh}
        else null end)
     elif $run.head_sha == $head_sha and ($run.created_at | days_since) < 30 then
       (if ($run.run_attempt // 1) >= 2 then null
@@ -813,6 +823,8 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     elif $action.name == "dispatch" and $w.scheduled == true and $w.cancels == true
       and ($head_at == null or ($head_at | days_since) < 1) then
       {action: null, held: "its schedule can still cover this head and would cancel a run started by hand (cancel-in-progress)"}
+    elif $action == null and ($w.dispatchable | not) and fresh_run_reason($w) != null then
+      {action: null, held: "\(fresh_run_reason($w)); it has no workflow_dispatch, so it waits for its next run"}
     else {action: $action, held: null} end;
 
 .policy as $p

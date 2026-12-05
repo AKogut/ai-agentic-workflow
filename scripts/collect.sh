@@ -214,21 +214,23 @@ collect_repo() {
 
   # Runs on the default branch only: a red PR is the PR's business, a red main
   # is the repository's. Each workflow also records, from its file on the default
-  # branch, whether it can be started by hand and whether its schedule can cancel
-  # a run started by hand; and, when it is red, why its latest run failed.
+  # branch, whether it can be started by hand, whether its schedule can cancel
+  # a run started by hand and whether it deploys to Pages; and, when it is red,
+  # why its latest run failed.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable scheduled cancels latest cause
+  local path text dispatchable scheduled cancels pages latest cause
   while read -r id path; do
     gh api "repos/$full/actions/workflows/$id/runs?branch=$branch&per_page=$window&exclude_pull_requests=true" \
       --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, run_attempt, head_sha,
               triggered_by: .triggering_actor.login, url: .html_url}]}" \
       </dev/null >"$dir/runs/$id.json"
     text="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$full/contents/$path?ref=$branch" </dev/null 2>/dev/null)" || text=""
-    dispatchable=false scheduled=false cancels=false
+    dispatchable=false scheduled=false cancels=false pages=false
     if grep -Eq '^[^#]*workflow_dispatch' <<<"$text"; then dispatchable=true; fi
     if grep -Eq '^[^#]*cron:' <<<"$text"; then scheduled=true; fi
     # An expression can turn it on as well, so only a plain false is off.
     if grep -E '^[^#]*cancel-in-progress:' <<<"$text" | grep -Evq ':[[:space:]]*false'; then cancels=true; fi
+    if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' <<<"$text"; then pages=true; fi
     # The same "latest" that health in signals.jq judges. Dependabot's own runs
     # are not the repository's CI, so their logs are not read.
     latest="$(jq -r '.[] | map(select(.status == "completed"
@@ -240,8 +242,8 @@ collect_repo() {
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
     esac
     jq -cn --arg id "$id" --argjson dispatchable "$dispatchable" --argjson scheduled "$scheduled" \
-      --argjson cancels "$cancels" --argjson cause "$cause" \
-      '{($id): {dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, cause: $cause}}' \
+      --argjson cancels "$cancels" --argjson pages "$pages" --argjson cause "$cause" \
+      '{($id): {dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, pages: $pages, cause: $cause}}' \
       >"$dir/dispatch/$id.json"
   done < <(jq -r '.[] | select(.state == "active") | "\(.id) \(.path)"' "$dir/workflows.json")
   find "$dir/runs" -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/runs.json"
