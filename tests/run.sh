@@ -1083,6 +1083,9 @@ check "plans count towards the limit" \
 check "a red workflow gets a ci-doctor, with its latest run and the cause code read" \
   '[.run[] | [.role, .repo, .path, .run, .url, .cause, .writes]] == [["ci-doctor", "a", ".github/workflows/ci.yml", 11, "r11", "infra", false]]' \
   "$(plan_of '{mode: "sweep", repos: [r("a"; {ci_failing: [red("ci"; 11)]})], holds: {}, busy: {}, limit: 3}')"
+check "a red workflow with no file in .github/workflows waits for the main session, and one with a file still gets a ci-doctor" \
+  '([.run[] | [.role, .path, .run]] == [["ci-doctor", ".github/workflows/ci.yml", 11]]) and ([.waiting[] | [.role, .path, .run, .why]] == [["ci-doctor", "dynamic/dependabot/dependabot-updates", 12, "no workflow file in .github/workflows: the main session reads it itself with ./scripts/failed-log.sh"]])' \
+  "$(plan_of '{mode: "analyze", repos: [r("a"; {ci_failing: [red("ci"; 11), red("dependabot-updates"; 12) + {path: "dynamic/dependabot/dependabot-updates"}]})], holds: {}, busy: {}, limit: 3}')"
 check "a ready major gets an upgrade review, and neither a major in its cooldown nor a minor does" \
   '[.run[] | [.role, .key, [.prs[].number]]] == [["upgrade-reviewer", "a#1", [1]]]' \
   "$(plan_of '{mode: "sweep", repos: [r("a"; {dependabot_prs: [major(1), major(2) + {ready_to_merge: false}, pr(3) + {semver: "minor"}]})], holds: {}, busy: {}, limit: 3}')"

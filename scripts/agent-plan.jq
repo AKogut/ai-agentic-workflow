@@ -11,7 +11,9 @@ def order: sort_by(rank, .repo // "", .number // 0, .key // "");
 def doctors($r):
   [(.ci_failing // [])[] | select(.latest_run.id != null)
     | {role: "ci-doctor", repo: $r, workflow: .name, path, run: .latest_run.id, url: .latest_run.url,
-       cause: (.cause.kind // "unknown"), writes: false}];
+       cause: (.cause.kind // "unknown"), writes: false,
+       why: (if (.path // "") | test("^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$") then null
+             else "no workflow file in .github/workflows: the main session reads it itself with ./scripts/failed-log.sh" end)}];
 
 def majors($r; $shared):
   [(.dependabot_prs // [])[]
@@ -42,7 +44,7 @@ def fixers($r; $mode):
          + ([.prs[] | select($holds[.repo] | not) | {repo, number, url}] as $free
             | if $free == [] then {prs: [.prs[] | {repo, number, url}], why: "on hold"} else {prs: $free, why: null} end)]
      + [$repos[] | .name as $r | (doctors($r) + majors($r; $shared))[]
-         | . + {why: (if $holds[$r] then "on hold" else null end)}]
+         | . + {why: (if $holds[$r] then "on hold" else .why end)}]
    end) as $readers
 | [$repos[] | .name as $r | fixers($r; $mode) | select(. != [])
     | if $holds[$r] then map(. + {why: "on hold"})[]
