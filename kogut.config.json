@@ -20,7 +20,13 @@
     "auto_merge": { "enabled": true, "limit_per_repo": 1 },
     "parallel_agents": 3,
     "feature": {
-      "repos": ["mobile-task-manager-automation"],
+      "repos": [
+        "ai-flaky-test-triage",
+        "flakemetry",
+        "mobile-task-manager-automation",
+        "playwright-ecommerce-framework",
+        "restful-booker-api-testing"
+      ],
       "max_files": 30,
       "max_lines": 1500,
       "followup_limit": 8
