@@ -43,7 +43,7 @@ state="$(mktemp)"
 trap 'rm -f "$state"' EXIT
 digest="$(kogut_settled_digest "$state")"
 
-records="$KOGUT_ROOT/.kogut/auto-merged/$(date -u +%Y-%m-%d).jsonl"
+records="$KOGUT_HOME/.kogut/auto-merged/$(date -u +%Y-%m-%d).jsonl"
 record() { # repo pr head outcome reason
   mkdir -p "$(dirname "$records")"
   # shellcheck disable=SC2016 # these are jq's variables

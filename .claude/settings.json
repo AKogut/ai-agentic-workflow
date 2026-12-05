@@ -71,11 +71,15 @@
     ],
     "deny": [
       "Read(./.env)",
+      "Read(~/**/ai-agentic-workflow/.env)",
       "Read(~/.config/kogut/**)",
       "Bash(gh repo edit:*)",
       "Bash(gh repo delete:*)",
       "Bash(gh workflow disable:*)",
       "Bash(gh *pr merge*--admin*)"
     ]
+  },
+  "worktree": {
+    "symlinkDirectories": [".kogut"]
   }
 }

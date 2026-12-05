@@ -1255,12 +1255,12 @@ EOF
 chmod +x "$issues_dir/bin/gh"
 issues_status=0
 issues_out="$(GH_LOG="$issues_log" KOGUT_HOLD_FILE=/nonexistent PATH="$issues_dir/bin:$PATH" \
-  "$issues_dir/scripts/issues.sh" mobile-task-manager-automation flakemetry 2>&1)" || issues_status=$?
+  "$issues_dir/scripts/issues.sh" mobile-task-manager-automation ephemeral-k8s-test-envs 2>&1)" || issues_status=$?
 check "a real run finishes and opens the issue in each repository" \
   '.status == 0 and ([.out | scan("opened #1")] | length == 2)' \
   "$(jq -cn --argjson status "$issues_status" --arg out "$issues_out" '{$status, $out}')"
 check "the feature label is asked for only where features are on" \
-  'contains("mobile-task-manager-automation/labels/kogut-feature") and (contains("flakemetry/labels/kogut-feature") | not)' \
+  'contains("mobile-task-manager-automation/labels/kogut-feature") and (contains("ephemeral-k8s-test-envs/labels/kogut-feature") | not)' \
   "$(jq -Rs . "$issues_log")"
 check "every call carries the App's token" \
   'split("\n") | map(select(. != "")) | length > 0 and all(startswith("test-token "))' \
@@ -2242,6 +2242,34 @@ check "outside git, a relative path is next to kogut's own folder" \
 check "every watched repository's clone is given relative to kogut's own" \
   'all(.repos[]; .path == "." or (.path | test("^\\.\\./[a-z0-9-]+$")))' "$(cat kogut.config.json)"
 rm -rf "$lc_dir"
+
+home_dir="$(cd "$(mktemp -d)" && pwd -P)"
+git -c init.defaultBranch=main init -q "$home_dir/main"
+cp -R scripts kogut.config.json .gitignore "$home_dir/main/"
+git -C "$home_dir/main" add -A
+git -C "$home_dir/main" -c user.name=kogut -c user.email=kogut@example.invalid commit -q -m init
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/wt"
+wt_dir="$home_dir/main/.claude/worktrees/wt"
+home_of() { bash -c 'source "$1/scripts/lib.sh"; echo "$KOGUT_HOME"' _ "$1"; }
+check "run state and .env are the main working copy's, from it and from a worktree" \
+  '. == ["'"$home_dir"'/main", "'"$home_dir"'/main"]' \
+  "$(jq -n --arg a "$(home_of "$home_dir/main")" --arg b "$(home_of "$wt_dir")" '[$a, $b]')"
+mkdir -p "$home_dir/main/.kogut/fixes/flakemetry/a-fix"
+check "so a fix started in one blocks a second one from the other" '. == "a-fix\n"' \
+  "$(bash -c 'source "$1/scripts/lib.sh"; kogut_fix_worktrees flakemetry' _ "$wt_dir" | jq -Rs .)"
+printf 'DISCORD_WEBHOOK_FLAKEMETRY=x\n' >"$home_dir/main/.env"
+printf 'DISCORD_WEBHOOK_RESTFUL_BOOKER_API_TESTING=y\n' >"$wt_dir/.env"
+check "and notify.sh reads only the main working copy's .env, never one in the worktree" '. == "flakemetry\n"' \
+  "$(bash -c 'cd "$1" && ./scripts/notify.sh --channels 2>&1' _ "$wt_dir" | jq -Rs .)"
+rm "$wt_dir/.env"
+ln -s "$home_dir/main/.kogut" "$wt_dir/.kogut"
+check "the link to .kogut in a worktree, and the worktree itself, stay out of git" '. == ""' \
+  "$({ git -C "$wt_dir" status --porcelain; git -C "$home_dir/main" status --porcelain; } | jq -Rs .)"
+rm -rf "$home_dir"
+check "every Claude worktree links .kogut, so the model and the scripts use one place" \
+  '.worktree.symlinkDirectories == [".kogut"]' "$(cat .claude/settings.json)"
+check "the model may read neither this .env nor, from a worktree, the main working copy's" \
+  '.permissions.deny | index("Read(./.env)") != null and index("Read(~/**/ai-agentic-workflow/.env)") != null' "$(cat .claude/settings.json)"
 
 echo
 echo "agents in parallel"

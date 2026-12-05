@@ -63,7 +63,7 @@ done
 [ -z "$feature" ] || [[ "$feature" =~ ^[0-9]+$ ]] || die "a feature is an issue number: $feature"
 [ -z "$task" ] || [ -z "$feature" ] || die "$usage"
 [ -z "$feature" ] || [ "$workflows" = false ] || die "a feature cannot change .github/workflows/: that stays the owner's"
-worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
 text="$worktree.md"
 [ -d "$worktree" ] || die "there is no fix $repo/$slug: start it with fix-start.sh"
 title="$(kogut_fix_title "$text" "${feature:+feature}")"
@@ -139,6 +139,6 @@ if [ -n "$feature" ]; then
 fi
 
 git -C "$(kogut_repo_path "$repo")" worktree remove --force "$worktree"
-mkdir -p "$KOGUT_ROOT/.kogut/sent"
-mv "$text" "$KOGUT_ROOT/.kogut/sent/$(date +%Y%m%d-%H%M%S)-fix-$repo-$slug.md"
+mkdir -p "$KOGUT_HOME/.kogut/sent"
+mv "$text" "$KOGUT_HOME/.kogut/sent/$(date +%Y%m%d-%H%M%S)-fix-$repo-$slug.md"
 echo "opened: $url (as $(kogut_app_bot), branch $branch)"

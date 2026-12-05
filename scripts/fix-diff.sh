@@ -7,7 +7,7 @@ source "$(dirname "$0")/lib.sh"
 repo="$1" slug="$2"
 kogut_require_repo "$repo"
 [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{1,48}$ ]] || die "not a fix slug: $slug"
-worktree="$KOGUT_ROOT/.kogut/fixes/$repo/$slug"
+worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
 [ -d "$worktree" ] || die "there is no fix $repo/$slug"
 
 from=HEAD

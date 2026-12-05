@@ -33,8 +33,8 @@ esac
 now="${KOGUT_LOCAL_NOW:-$(date '+%Y-%m-%d %H:%M')}"
 [[ "$now" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}$ ]] || die "the local time must be YYYY-MM-DD HH:MM: $now"
 today="${now% *}"
-ran="$KOGUT_ROOT/.kogut/daily-last-run"
-asked="$KOGUT_ROOT/.kogut/daily-run-now"
+ran="$KOGUT_HOME/.kogut/daily-last-run"
+asked="$KOGUT_HOME/.kogut/daily-run-now"
 
 if [ -n "$catch_up" ]; then
   if [ -e "$asked" ]; then

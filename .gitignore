@@ -2,6 +2,7 @@
 .env
 
 # Run state written by scripts/collect.sh.
-.kogut/
+.kogut
 
 .claude/settings.local.json
+.claude/worktrees/
