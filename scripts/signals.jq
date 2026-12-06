@@ -831,7 +831,7 @@ def ci_action($w; $runs; $head_sha; $app; $p):
     else null end;
 
 # The rules above, and what holds them back. A refused token fails the same way
-# however often it runs. A workflow with a cron and cancel-in-progress kills a
+# however often it runs, and so does an update Dependabot cannot make. A workflow with a cron and cancel-in-progress kills a
 # run started by hand when its schedule fires on the same ref, and GitHub delays
 # crons by hours, so no clock says when that is. A day on the default branch does
 # not depend on the delay: a daily schedule has covered the head by then, and then
@@ -840,6 +840,8 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
   ci_action($w; $runs; $head_sha; $app; $p) as $action
   | if $w.cause.kind == "credentials" then
       {action: null, held: "the run failed on a refused token (\($w.cause.signature)), and a retry cannot fix that: the owner has to replace it"}
+    elif $w.cause.kind == "dependabot" then
+      {action: null, held: "Dependabot could not make the update (\($w.cause.signature)), and a retry gives the same answer: a fix that lifts the package clears it"}
     elif $action.name == "dispatch" and $w.scheduled == true and $w.cancels == true
       and ($head_at == null or ($head_at | days_since) < 1) then
       {action: null, held: "its schedule can still cover this head and would cancel a run started by hand (cancel-in-progress)"}
