@@ -331,6 +331,9 @@ def auto_merge_rule($p; $red):
 # after a day without a rebase. A comment from Dependabot means it tried. When
 # it says someone else edited the PR, recreating it is the way out; any other
 # answer is for the owner to read, and a command would only repeat it.
+# A red PR that no command would give a new head names the failed Actions runs
+# a retry may clear (`retry`). Whether the failure comes from the update is the
+# reader's call, and run-workflow.sh retries each run once.
 def dependabot_command($owner; $base_at):
   checks as $c
   | (.head_committed_at // .createdAt) as $head_at
@@ -341,21 +344,28 @@ def dependabot_command($owner; $base_at):
       and (.body // "" | test("^@dependabot (rebase|recreate)\\s*$")))] | last) as $asked
   | ((now_ts - ($head_at | fromdateiso8601)) / 86400) as $head_age
   | ([$c[] | select(.result | bad_result) | .at // empty] | max) as $failed_at
+  | (if $asked then null
+     elif $note then
+       (if $note.body // "" | test("edited by someone other than Dependabot") then
+          {name: "recreate", reason: "someone other than Dependabot edited it, so Dependabot will not rebase it"}
+        else null end)
+     elif .mergeStateStatus == "BEHIND" then {name: "rebase", reason: "behind the default branch"}
+     elif .mergeable == "CONFLICTING" and $head_age >= 1 then
+       {name: "rebase", reason: "conflicts with the default branch, and Dependabot has not rebased it in a day"}
+     elif checks_state($c) == "red" and $failed_at != null and $base_at != null and $base_at > $failed_at then
+       {name: "rebase", reason: "red on an older base: the default branch has moved since the checks failed"}
+     else null end) as $command
+  | ([$c[] | select(.result | bad_result) | .url // "" | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber]
+     | unique) as $failed_runs
   | {
       head_committed_at: $head_at,
       dependabot_note: ($note | if . then {at: .createdAt, text: (.body // "" | split("\n")[0] | .[0:200])} else null end),
       asked: ($asked | if . then {command: (.body | capture("^@dependabot (?<c>[a-z]+)").c), at: .createdAt} else null end),
-      command: (
-        if $asked then null
-        elif $note then
-          (if $note.body // "" | test("edited by someone other than Dependabot") then
-             {name: "recreate", reason: "someone other than Dependabot edited it, so Dependabot will not rebase it"}
-           else null end)
-        elif .mergeStateStatus == "BEHIND" then {name: "rebase", reason: "behind the default branch"}
-        elif .mergeable == "CONFLICTING" and $head_age >= 1 then
-          {name: "rebase", reason: "conflicts with the default branch, and Dependabot has not rebased it in a day"}
-        elif checks_state($c) == "red" and $failed_at != null and $base_at != null and $base_at > $failed_at then
-          {name: "rebase", reason: "red on an older base: the default branch has moved since the checks failed"}
+      command: $command,
+      retry: (
+        if checks_state($c) == "red" and $command == null and $asked == null
+          and .mergeable == "MERGEABLE" and $failed_runs != [] then
+          {runs: $failed_runs, reason: "red on its current head, and no command would give it a new one"}
         else null end)
     };
 

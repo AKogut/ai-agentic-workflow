@@ -92,6 +92,12 @@ check "a command goes out once per head, and comments before the head are histor
    and (pr("epsilon"; 66) | .command.name == "rebase" and .asked == null and .dependabot_note == null)'
 check "a red PR asks for a rebase only when the base has moved since it failed" \
   '[pr("epsilon"; 67, 68) | .command.name] == ["rebase", null]'
+check "a red PR that no command would move names its failed runs for a retry" \
+  'pr("alpha"; 3) | .command == null and .retry.runs == [103]'
+check "a rebase, or a failed check that is no Actions run, leaves nothing to retry" \
+  '[pr("epsilon"; 67, 68) | .retry] == [null, null]'
+check "a green PR has nothing to retry" \
+  'pr("alpha"; 1) | .retry == null'
 check "a stranger cannot speak for Dependabot or for kogut" \
   'pr("epsilon"; 69) | .command.name == "rebase" and .dependabot_note == null and .asked == null'
 check "Dependabot refusing the App is neither an answer about the PR nor a command that counts" \

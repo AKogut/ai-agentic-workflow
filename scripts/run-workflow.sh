@@ -9,6 +9,7 @@
 #
 #   ./scripts/run-workflow.sh <repo> <workflow file> <rerun|dispatch|enable> [--dry-run]
 #   ./scripts/run-workflow.sh <repo> <workflow file> dispatch --pr <n> [--workflows] [--dry-run]
+#   ./scripts/run-workflow.sh <repo> <workflow file> rerun --pr <n> [--workflows] [--dry-run]
 #
 # <workflow file> is the path the digest shows, .github/workflows/<name>.yml.
 # The App's token for this carries actions: write and nothing else. A dispatch
@@ -22,12 +23,19 @@
 # see in the prompt. It refuses while a run is going on the PR's head or after
 # one has passed there, and past policy.pr_run_limit runs by the App on that
 # head. Those are the rules for this; signals.jq only names the cooldown.
+#
+# rerun --pr retries the failed jobs of the workflow's failed run on the head of
+# a red Dependabot PR, when signals.jq names that run in the PR's `retry`. A run
+# retried once, by anyone, is not retried again, so a new head is the only way
+# to another try. GitHub gives a retry of Dependabot's run the privileges the
+# run had, a read-only token and no Actions secrets, so the cooldown does not
+# hold it.
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
 
 usage="usage: run-workflow.sh <repo> <workflow file> <rerun|dispatch|enable> [--dry-run]
-       run-workflow.sh <repo> <workflow file> dispatch --pr <n> [--workflows] [--dry-run]"
+       run-workflow.sh <repo> <workflow file> <dispatch|rerun> --pr <n> [--workflows] [--dry-run]"
 [ $# -ge 3 ] || die "$usage"
 repo="$1" path="$2" action="$3" dry_run=false pr="" workflows=false
 shift 3
@@ -49,7 +57,7 @@ kogut_require_not_held "$repo"
 [[ "$path" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || die "not a workflow file: $path"
 case "$action" in rerun | dispatch | enable) ;; *) die "$usage" ;; esac
 if [ -n "$pr" ]; then
-  [ "$action" = dispatch ] || die "--pr goes with dispatch, not $action"
+  [ "$action" != enable ] || die "--pr goes with dispatch or rerun, not $action"
 else
   [ "$workflows" = false ] || die "--workflows goes with --pr"
 fi
@@ -62,14 +70,19 @@ trap 'rm -f "$state"' EXIT
 digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$repo")"
 
 if [ -n "$pr" ]; then
-  verdict="$(jq -c --arg repo "$repo" --argjson pr "$pr" '
+  verdict="$(jq -c --arg repo "$repo" --argjson pr "$pr" --arg action "$action" '
     .repos[] | select(.name == $repo)
     | if .error then {error: .error}
+      elif $action == "rerun" then
+        (.dependabot_prs[] | select(.number == $pr)) // {error: "not an open PR from Dependabot"}
       else ((.dependabot_prs + .kogut_prs)[] | select(.number == $pr))
         // {error: "not an open PR from Dependabot or kogut"} end' <<<"$digest")"
   error="$(jq -r '.error // empty' <<<"$verdict")"
   [ -z "$error" ] || die "$repo #$pr: $error"
-  if [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
+  if [ "$action" = rerun ]; then
+    [ "$(jq -r '.retry // empty' <<<"$verdict")" != "" ] ||
+      die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), command: $(jq -r '.command.name // "none"' <<<"$verdict"))"
+  elif [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
     die "$repo #$pr is still in its cooldown: a run on its branch has the repository's secrets"
   fi
   branch="$(jq -r '.branch' <<<"$verdict")"
@@ -90,10 +103,38 @@ if [ -n "$pr" ]; then
   [ "$(jq -r '.state' <<<"$workflow")" = active ] || die "$repo $path is not active"
   id="$(jq -r '.id' <<<"$workflow")"
   name="$(jq -r '.name' <<<"$workflow")"
+  bot="$(kogut_app_bot)"
+
+  if [ "$action" = rerun ]; then
+    failed="$(gh api "repos/$full/actions/workflows/$id/runs?head_sha=$head&per_page=100" \
+      --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]' |
+      jq -c --argjson named "$(jq -c '.retry.runs' <<<"$verdict")" '[.[] | select(.id as $id | $named | index($id))]')"
+    [ "$(jq 'length' <<<"$failed")" -gt 0 ] || die "$repo #$pr: $name has no failed run on ${head:0:7}"
+    jq -e 'all(.[]; .status == "completed")' <<<"$failed" >/dev/null ||
+      die "$repo #$pr: $name is already running on ${head:0:7}"
+    jq -e 'all(.[]; .run_attempt == 1)' <<<"$failed" >/dev/null ||
+      die "$repo #$pr: $name was already retried on ${head:0:7}, so this is the owner's call"
+
+    # Checked before use: an empty GH_TOKEN would make gh act as the owner.
+    token="$(kogut_app_token "$repo" '{"actions":"write"}')"
+    [ -n "$token" ] || die "no token from the kogut App for $repo"
+
+    if [ "$dry_run" = true ]; then
+      echo "would rerun: the failed jobs of $name ($path) on $repo #$pr at ${head:0:7}"
+      echo "not run: --dry-run (would act as $bot)"
+      exit 0
+    fi
+
+    for run in $(jq -r '.[].id' <<<"$failed"); do
+      GH_TOKEN="$token" gh api -X POST "repos/$full/actions/runs/$run/rerun-failed-jobs" --silent
+      echo "retried the failed jobs of $name on $repo #$pr as $bot: https://github.com/$full/actions/runs/$run"
+    done
+    exit 0
+  fi
+
   gh api -H 'Accept: application/vnd.github.raw' "repos/$full/contents/$path?ref=$branch" |
     grep -Eq '^[^#]*workflow_dispatch' || die "$repo $path cannot be started by hand on $branch"
 
-  bot="$(kogut_app_bot)"
   runs="$(gh api "repos/$full/actions/workflows/$id/runs?head_sha=$head&per_page=100" \
     --jq '[.workflow_runs[] | {status, conclusion, by: .triggering_actor.login}]')"
   jq -e 'any(.[]; .status != "completed") | not' <<<"$runs" >/dev/null ||
