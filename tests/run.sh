@@ -2505,5 +2505,12 @@ check "the workflow is the one the skill names" '.[0] | test("name: .kogut-agent
   "$(jq -n --rawfile w .claude/workflows/kogut-agents.js '[$w]')"
 
 echo
+echo "the README"
+scripts="$(find scripts -type f -exec basename {} \; | jq -Rsc 'split("\n") | map(select(. != "")) | sort')"
+check "the README links every script, and no script that is gone" \
+  '([.r | scan("\\(scripts/([A-Za-z0-9._-]+)\\)") | .[0]] | unique) == .s' \
+  "$(jq -n --rawfile r README.md --argjson s "$scripts" '{r: $r, s: $s}')"
+
+echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
