@@ -821,6 +821,16 @@ check "a retried Pages deploy that finds two artifacts reads as infra" \
 check "the generic deploy error alone, or the Pages words in a log, are unknown" \
   'length == 2 and all(.[]; . == {kind: "unknown", signature: null})' \
   "$(jq -cs . <<<"$(cause_of '{"jobs": [{"errors": ["Fetching artifact metadata failed. Is githubstatus.com reporting issues with API requests, Pages, or Actions? Please re-run the deployment at a later time."], "log": null}]}') $(cause_of '{"jobs": [{"errors": [], "log": "Error: No artifacts named \"github-pages\" were found for this workflow run. Ensure artifacts are uploaded with actions/upload-artifact@v4 or later.\n"}]}')")"
+dependabot_log() { printf 'updater | INFO Results:\nDependabot encountered %s error(s) during execution, please check the logs for more details.\n+------+------+\n| Type | Details |\n+------+------+\n%b' "$1" "$2"; }
+cant_update='| security_update_not_possible | {                |\n|                              |   "dependency-name": "glob" |\n'
+other_error='| dependency_file_not_resolvable | {              |\n'
+dep_job() { jq -cn --arg log "$1" '{jobs: [{errors: ["Dependabot encountered an error performing the update"], log: $log}]}'; }
+check "a security update Dependabot cannot make is read from its table of errors" \
+  '. == {kind: "dependabot", signature: "security-update-not-possible"}' \
+  "$(cause_of "$(dep_job "$(dependabot_log "'1'" "$cant_update")")")"
+check "another error in that table, or the same words outside it, keeps the run unknown" \
+  '. == [{kind: "unknown", signature: null}, {kind: "unknown", signature: null}]' \
+  "$(jq -cs . <<<"$(cause_of "$(dep_job "$(dependabot_log "'2'" "$cant_update$other_error")")") $(cause_of "$(dep_job "$(printf '%b' "$cant_update")")")")"
 check "the answer carries no text from the log" \
   'keys == ["kind", "signature"]' \
   "$(cause_of '{"jobs": [{"errors": ["Bad credentials - https://docs.github.com/rest"], "log": "something secret\n"}]}')"
@@ -848,6 +858,11 @@ c_check "an outage still gets the ordinary first retry" \
 c_check "a refused token is never retried or started, and says so" \
   '[w("settled"; "credentials-short", "credentials-past-streak", "credentials-older-commit")
      | .action == null and (.held | contains("a retry cannot fix that"))] == [true, true, true]'
+check "an update Dependabot cannot make is never retried or started, and says so" \
+  '[.repos[] | select(.name == "settled") | .ci_failing[] | select(.name | IN("credentials-short", "credentials-older-commit"))
+     | .action == null and (.held | contains("a fix that lifts the package"))] == [true, true]' \
+  "$(jq '(.repos[] | select(.name == "settled") | .workflows[] | select(.cause.kind == "credentials") | .cause) = {kind: "dependabot", signature: "security-update-not-possible"}' tests/fixtures/ci-causes.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 c_check "a schedule that can cancel a run holds back a dispatch while the head is young" \
   'w("fresh"; "cron-cancel") | .action == null and (.held | contains("cancel-in-progress"))'
 c_check "a day on the default branch lifts that hold" \

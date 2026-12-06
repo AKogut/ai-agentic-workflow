@@ -9,6 +9,8 @@
 #   infra        the runner or the toolchain failed: a retry can clear it, or a
 #                fresh run where signals.jq says a retry cannot (a Pages deploy)
 #   external     a service outside the repository failed
+#   dependabot   Dependabot could not make an update: a retry gives the same
+#                answer, and a fix that lifts the package clears it
 #   unknown      nothing here explains it, which is the default
 #
 # A signature on `errors` is anchored, because a test suite can log the same
@@ -66,7 +68,12 @@ def signatures: [
   # first one, and deploy-pages refuses two of the same name, so a retry of a
   # Pages deploy can never pass.
   {name: "pages-artifact-duplicate", kind: "infra", in: "errors",
-   pattern: "^(Error: )?Multiple artifacts named \"[^\"]+\" were unexpectedly found for this workflow run\\. Artifact count is [0-9]+\\.$"}
+   pattern: "^(Error: )?Multiple artifacts named \"[^\"]+\" were unexpectedly found for this workflow run\\. Artifact count is [0-9]+\\.$"},
+  # flakemetry Dependabot Updates, 47668441688 and 47686477241: mocha held glob
+  # at 8, and an override held minimatch at 11.0.9, so no security update could
+  # be made. Only when every error in Dependabot's table is this one.
+  {name: "security-update-not-possible", kind: "dependabot", in: "log",
+   pattern: "Dependabot encountered '[0-9]+' error\\(s\\) during execution(?![\\s\\S]*\\n\\| (?!security_update_not_possible |Type )[a-z_]+ +\\|)[\\s\\S]*?\\n\\| security_update_not_possible +\\|"}
 ];
 
 def job_cause:
@@ -79,6 +86,6 @@ def job_cause:
 # A run is only as explained as its least explained job, so one job with a real
 # failure next to one that lost its emulator is unknown, and no retry leans on
 # it. A refused token outranks that, because no retry can pass it.
-def rank: {credentials: 0, unknown: 1, external: 2, infra: 3}[.kind];
+def rank: {credentials: 0, unknown: 1, dependabot: 2, external: 3, infra: 4}[.kind];
 
 [(.jobs // [])[] | job_cause] | sort_by(rank) | .[0] // {kind: "unknown", signature: null}

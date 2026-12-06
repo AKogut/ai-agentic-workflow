@@ -232,12 +232,14 @@ collect_repo() {
     if grep -E '^[^#]*cancel-in-progress:' <<<"$text" | grep -Evq ':[[:space:]]*false'; then cancels=true; fi
     if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' <<<"$text"; then pages=true; fi
     # The same "latest" that health in signals.jq judges. Dependabot's own runs
-    # are not the repository's CI, so their logs are not read.
+    # are not the repository's CI, but a red one is read like any other, because
+    # its log says when an update cannot be made. No other dynamic run is.
     latest="$(jq -r '.[] | map(select(.status == "completed"
         and (.conclusion | IN("success", "failure", "timed_out", "startup_failure")))) | .[0]
       | select(. != null and .conclusion != "success") | "\(.id) \(.run_attempt // 1)"' "$dir/runs/$id.json")"
     cause=null
     case "$path" in
+      dynamic/dependabot/*) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
       dynamic/*) ;;
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
     esac
