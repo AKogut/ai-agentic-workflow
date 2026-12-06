@@ -409,6 +409,10 @@ def release_cooldown($p):
 # what its checks last said is about an older merge, and kogut refreshes it
 # first. The owner's words still come before that, and UNKNOWN is not a
 # conflict: GitHub has not worked it out yet.
+# A red PR that needs fix-ci names the failed Actions runs on its head
+# (`retry`), as a red Dependabot PR does: a failure the change did not cause is
+# cleared by a retry, not by a commit. Whether it is one is the reader's call,
+# and run-workflow.sh retries each run once.
 def kogut_pr($owner; $app; $p):
   . as $pr
   | checks as $c
@@ -428,6 +432,15 @@ def kogut_pr($owner; $app; $p):
   | ($pr.body // "" | test("<!-- kogut-feature: [0-9]+ -->")) as $feature
   | (if $feature then $p.feature.followup_limit // $p.followup_limit else $p.followup_limit end) as $limit
   | ($pr.mergeable == "CONFLICTING") as $conflict
+  | (if ($state == "red" or $feedback != [] or $conflict) and $attempts >= $limit then "owner"
+     elif $feedback != [] then "answer"
+     elif $conflict then "refresh"
+     elif $state == "red" then "fix-ci"
+     elif $state == "green" and $cooldown.held == true then "cooldown"
+     elif $state == "green" then "review"
+     else "wait" end) as $needs
+  | ([$c[] | select(.result | bad_result) | .url // "" | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber]
+     | unique) as $failed_runs
   | {
       number: $pr.number, title: $pr.title, url: $pr.url,
       branch: $pr.headRefName,
@@ -439,14 +452,11 @@ def kogut_pr($owner; $app; $p):
       feature: $feature,
       feedback: $feedback,
       cooldown: $cooldown,
-      needs: (
-        if ($state == "red" or $feedback != [] or $conflict) and $attempts >= $limit then "owner"
-        elif $feedback != [] then "answer"
-        elif $conflict then "refresh"
-        elif $state == "red" then "fix-ci"
-        elif $state == "green" and $cooldown.held == true then "cooldown"
-        elif $state == "green" then "review"
-        else "wait" end)
+      needs: $needs,
+      retry: (
+        if $needs == "fix-ci" and $pr.mergeable == "MERGEABLE" and $failed_runs != [] then
+          {runs: $failed_runs, reason: "red on its current head, where a retry clears a failure the change did not cause"}
+        else null end)
     };
 
 # Work for kogut. A task is either an issue the owner labelled kogut-task,
