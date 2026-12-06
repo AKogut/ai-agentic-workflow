@@ -98,6 +98,10 @@ check "a rebase, or a failed check that is no Actions run, leaves nothing to ret
   '[pr("epsilon"; 67, 68) | .retry] == [null, null]'
 check "a green PR has nothing to retry" \
   'pr("alpha"; 1) | .retry == null'
+check "a red kogut PR that needs fix-ci names its failed runs for a retry" \
+  'pr_k("alpha"; 30) | .needs == "fix-ci" and .retry.runs == [130]'
+check "a kogut PR past its limit, or a green one, has nothing to retry" \
+  '[pr_k("alpha"; 32, 31, 33) | .retry] == [null, null, null]'
 check "a stranger cannot speak for Dependabot or for kogut" \
   'pr("epsilon"; 69) | .command.name == "rebase" and .dependabot_note == null and .asked == null'
 check "Dependabot refusing the App is neither an answer about the PR nor a command that counts" \
@@ -2499,6 +2503,13 @@ check "the workflow starts every agent defined next to it, and no other" \
   "$(jq -n --rawfile w .claude/workflows/kogut-agents.js --argjson a "$agents" '{w: $w, a: $a}')"
 check "the workflow is the one the skill names" '.[0] | test("name: .kogut-agents.")' \
   "$(jq -n --rawfile w .claude/workflows/kogut-agents.js '[$w]')"
+
+echo
+echo "the README"
+scripts="$(find scripts -type f -exec basename {} \; | jq -Rsc 'split("\n") | map(select(. != "")) | sort')"
+check "the README links every script, and no script that is gone" \
+  '([.r | scan("\\(scripts/([A-Za-z0-9._-]+)\\)") | .[0]] | unique) == .s' \
+  "$(jq -n --rawfile r README.md --argjson s "$scripts" '{r: $r, s: $s}')"
 
 echo
 echo "$passed passed, $failed failed"

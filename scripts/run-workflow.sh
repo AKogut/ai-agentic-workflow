@@ -25,11 +25,12 @@
 # head. Those are the rules for this; signals.jq only names the cooldown.
 #
 # rerun --pr retries the failed jobs of the workflow's failed run on the head of
-# a red Dependabot PR, when signals.jq names that run in the PR's `retry`. A run
-# retried once, by anyone, is not retried again, so a new head is the only way
-# to another try. GitHub gives a retry of Dependabot's run the privileges the
-# run had, a read-only token and no Actions secrets, so the cooldown does not
-# hold it.
+# a red PR of Dependabot's or kogut's, when signals.jq names that run in the
+# PR's `retry`. A run retried once, by anyone, is not retried again, so a new
+# head is the only way to another try. GitHub gives a retry the privileges the
+# run had: for Dependabot's a read-only token and no Actions secrets, for
+# kogut's what its first attempt already ran with. So the cooldown does not
+# hold a retry.
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -73,15 +74,13 @@ if [ -n "$pr" ]; then
   verdict="$(jq -c --arg repo "$repo" --argjson pr "$pr" --arg action "$action" '
     .repos[] | select(.name == $repo)
     | if .error then {error: .error}
-      elif $action == "rerun" then
-        (.dependabot_prs[] | select(.number == $pr)) // {error: "not an open PR from Dependabot"}
       else ((.dependabot_prs + .kogut_prs)[] | select(.number == $pr))
         // {error: "not an open PR from Dependabot or kogut"} end' <<<"$digest")"
   error="$(jq -r '.error // empty' <<<"$verdict")"
   [ -z "$error" ] || die "$repo #$pr: $error"
   if [ "$action" = rerun ]; then
     [ "$(jq -r '.retry // empty' <<<"$verdict")" != "" ] ||
-      die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), command: $(jq -r '.command.name // "none"' <<<"$verdict"))"
+      die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), $(jq -r 'if has("needs") then "needs: \(.needs)" else "command: \(.command.name // "none")" end' <<<"$verdict"))"
   elif [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
     die "$repo #$pr is still in its cooldown: a run on its branch has the repository's secrets"
   fi

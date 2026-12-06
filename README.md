@@ -277,7 +277,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `dependabot-command.sh <repo> <pr> <rebase\|recreate>` | Posts `@dependabot rebase` or `recreate` where the rules name it, once per head commit. Under my login, because Dependabot refuses an App |
 | `run-workflow.sh <repo> <workflow file> <rerun\|dispatch\|enable>` | Retries a red workflow's failed jobs, starts it at the current head, or turns a disabled one back on, as `action` in the signals says |
 | `run-workflow.sh <repo> <workflow file> dispatch --pr <n>` | Runs a workflow on the branch of a Dependabot or kogut PR, for a check the PR does not get. A Dependabot PR must be past its cooldown |
-| `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red Dependabot PR, only a run `retry` names and only once per head |
+| `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red PR of Dependabot's or kogut's, only a run `retry` names and only once per head |
 | `issues.sh [repo ...]` | Opens, updates and closes kogut's issues, one per finding |
 | `fix-start.sh <repo> <slug>` | Starts a fix: a worktree at the default branch, one per repository at a time |
 | `fix-start.sh <repo> --pr <number> [--refresh]` | Starts a follow-up to one of kogut's PRs. `--refresh` merges the base in, for a PR in conflict |
@@ -398,6 +398,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Worktrees for parallel sessions:** each session works in its own worktree, and all of them share one run state
 - [x] **Pages deploys:** a workflow that deploys to GitHub Pages is never retried, because a retry uploads a second artifact; it is started afresh
 - [x] **Retrying a red Dependabot PR:** the failed run of a red Dependabot PR is retried once per head, when the failure does not come from the update
+- [x] **Retrying its own red PR:** the same single retry for a kogut PR whose failure the change did not cause, where a commit would fix nothing
 
 </details>
 
