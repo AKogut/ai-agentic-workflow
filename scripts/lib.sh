@@ -387,10 +387,14 @@ kogut_app_jwt() {
 # cannot bypass a ruleset the way the owner's token can. Assign it to a variable
 # and check it before use: in `GH_TOKEN="$(kogut_app_token r)" gh …` a failure
 # would leave GH_TOKEN empty, and gh would quietly fall back to the owner.
-# An optional second argument narrows the token to some permissions, such as
-# '{"actions":"write"}'; GitHub refuses one the installation was not granted.
+# The second argument names the permissions the call needs, such as
+# '{"issues":"write"}', and the token carries those and nothing else: no script
+# gets everything the App was granted. GitHub refuses one the installation was
+# not granted.
 kogut_app_token() {
   local repo="$1" permissions="${2:-}" jwt installation
+  jq -e 'type == "object" and length > 0 and all(.[]; . == "read" or . == "write")' <<<"$permissions" >/dev/null 2>&1 ||
+    die "kogut_app_token needs the permissions the call uses, such as '{\"issues\":\"write\"}'"
   command -v curl >/dev/null || die "curl is not installed"
   jwt="$(kogut_app_jwt)" || exit 1
   installation="$(curl -fsS -H "Authorization: Bearer $jwt" -H 'Accept: application/vnd.github+json' \
@@ -398,9 +402,9 @@ kogut_app_token() {
     die "the kogut App is not installed on $repo"
   curl -fsS -X POST -H "Authorization: Bearer $jwt" -H 'Accept: application/vnd.github+json' \
     --data "$(jq -cn --arg r "$repo" --arg p "$permissions" \
-      '{repositories: [$r]} + (if $p == "" then {} else {permissions: ($p | fromjson)} end)')" \
+      '{repositories: [$r], permissions: ($p | fromjson)}')" \
     "https://api.github.com/app/installations/$installation/access_tokens" | jq -er '.token' ||
-    die "GitHub refused an installation token for $repo${permissions:+ with $permissions: has the owner granted it to the App?}"
+    die "GitHub refused an installation token for $repo with $permissions: has the owner granted it to the App?"
 }
 
 # Whether the owner has yet to install the App on a repository, asked with the

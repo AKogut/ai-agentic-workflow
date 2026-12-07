@@ -141,7 +141,7 @@ EOF
     failed=0 first="" missing_on=""
     installed=()
     while IFS= read -r repo; do
-      if token="$(kogut_app_token "$repo" 2>/dev/null)" && [ -n "$token" ]; then
+      if token="$(kogut_app_token "$repo" '{"metadata":"read"}' 2>/dev/null)" && [ -n "$token" ]; then
         echo "ok    $repo"
         [ -n "$first" ] || first="$repo"
         installed+=("$repo")

@@ -140,8 +140,20 @@ if [ "$dry_run" = true ]; then
 fi
 
 # From here on every call is the App's. The check matters: an empty GH_TOKEN
-# would make gh fall back to the owner's login.
-token="$(kogut_app_token "$repo")"
+# would make gh fall back to the owner's login. The token carries what this call
+# writes: a comment, the commit and the branch, and workflows when the new commit
+# changes a workflow file against the PR's head, the fix's own (--workflows) or
+# one a refresh brings in from the base. The comment goes through the issues
+# API, but on a PR GitHub wants pull_requests for it: with issues alone it
+# answers 403, after the commit has already been pushed.
+if [ "$comment_only" = true ]; then
+  permissions='{"pull_requests":"write"}'
+else
+  permissions='{"contents":"write","pull_requests":"write"}'
+  git -C "$worktree" diff --cached --quiet "$head" -- .github/workflows/ ||
+    permissions="$(jq -c '. + {workflows: "write"}' <<<"$permissions")"
+fi
+token="$(kogut_app_token "$repo" "$permissions")"
 [ -n "$token" ] || die "no token from the kogut App for $repo"
 export GH_TOKEN="$token"
 

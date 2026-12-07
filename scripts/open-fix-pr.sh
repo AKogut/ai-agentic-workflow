@@ -103,8 +103,13 @@ if [ "$dry_run" = true ]; then
 fi
 
 # From here on every call is the App's. The check matters: an empty GH_TOKEN
-# would make gh fall back to the owner's login.
-token="$(kogut_app_token "$repo")"
+# would make gh fall back to the owner's login. The token carries what this call
+# writes: the commit, the branch and the PR, a comment on the task or feature it
+# answers, and workflow files only with --workflows.
+permissions='{"contents":"write","pull_requests":"write"}'
+[ -z "$task$feature" ] || permissions="$(jq -c '. + {issues: "write"}' <<<"$permissions")"
+[ "$workflows" = false ] || permissions="$(jq -c '. + {workflows: "write"}' <<<"$permissions")"
+token="$(kogut_app_token "$repo" "$permissions")"
 [ -n "$token" ] || die "no token from the kogut App for $repo"
 export GH_TOKEN="$token"
 

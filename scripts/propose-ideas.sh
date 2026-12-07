@@ -46,7 +46,7 @@ if [ "$count" -eq 0 ]; then
   exit 0
 fi
 
-token="$(kogut_app_token "$repo")"
+token="$(kogut_app_token "$repo" '{"issues":"write"}')"
 [ -n "$token" ] || die "no token from the kogut App for $repo"
 (
   export GH_TOKEN="$token"

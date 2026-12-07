@@ -102,8 +102,14 @@ head="$(jq -r '.head' <<<"$verdict")"
 title="$(jq -r '.title' <<<"$verdict")"
 
 # Checked before the merge: an empty GH_TOKEN would make gh fall back to the
-# owner's login, which carries the admin bypass.
-token="$(kogut_app_token "$repo")"
+# owner's login, which carries the admin bypass. A merge needs contents and the
+# PR, and an update of GitHub Actions changes .github/workflows/, which GitHub
+# lets the App merge only with workflows too.
+permissions='{"contents":"write","pull_requests":"write"}'
+case "$(jq -r '.branch // ""' <<<"$verdict")" in
+  dependabot/github_actions/*) permissions='{"contents":"write","pull_requests":"write","workflows":"write"}' ;;
+esac
+token="$(kogut_app_token "$repo" "$permissions")"
 [ -n "$token" ] || die "no token from the kogut App for $repo"
 
 if [ "$dry_run" = true ]; then

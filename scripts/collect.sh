@@ -295,10 +295,25 @@ collect_repo() {
 
   # The repository's Actions secrets: names and dates, which is all GitHub ever
   # returns. api_or drops a partial answer and marks a failed read, so it cannot
-  # pass for a repository with no secrets. --jq runs once per page.
-  api_or '{"status": "unavailable", "items": []}' --paginate "repos/$full/actions/secrets?per_page=100" \
-    --jq '{status: "ok", items: [.secrets[] | {name, updated_at}]}' |
-    jq -s '{status: (if length > 0 and all(.[]; .status == "ok") then "ok" else "unavailable" end),
+  # pass for a repository with no secrets. --jq runs once per page. A secret kept
+  # in an environment, such as a release token only main may deploy with, ages
+  # like any other, so each environment's secrets come too, as <environment>/<name>.
+  # One environment that cannot be read leaves the whole list unavailable.
+  {
+    api_or '{"status": "unavailable", "items": []}' --paginate "repos/$full/actions/secrets?per_page=100" \
+      --jq '{status: "ok", items: [.secrets[] | {name, updated_at}]}'
+    if environments="$(gh api --paginate "repos/$full/environments?per_page=100" --jq '.environments[]?.name' 2>/dev/null)"; then
+      while IFS= read -r environment; do
+        [ -n "$environment" ] || continue
+        api_or '{"status": "unavailable"}' --paginate \
+          "repos/$full/environments/$(jq -rn --arg e "$environment" '$e | @uri')/secrets?per_page=100" |
+          jq -c --arg e "$environment" 'if .status == "unavailable" then {status: "unavailable", items: []}
+            else {status: "ok", items: [.secrets[]? | {name: "\($e)/\(.name)", updated_at}]} end'
+      done <<<"$environments"
+    else
+      echo '{"status": "unavailable", "items": []}'
+    fi
+  } | jq -s '{status: (if length > 0 and all(.[]; .status == "ok") then "ok" else "unavailable" end),
             items: (map(.items) | add // [])}' >"$dir/secrets.json"
 
   # Every branch, with its tip and the PRs that had it as their head, newest

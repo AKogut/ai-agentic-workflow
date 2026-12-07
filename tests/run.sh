@@ -2076,6 +2076,9 @@ case "$*" in
     refuse 404 "Branch not protected" ;;
   *"/dependabot/alerts"*) if app; then refuse 403 "Resource not accessible by integration"; fi; answer alerts ;;
   *"/actions/secrets"*) if app; then refuse 403 "Resource not accessible by integration"; fi; answer secrets ;;
+  *"/environments/release/secrets"*) if app; then refuse 403 "Resource not accessible by integration"; fi; answer environment_secrets ;;
+  *"/environments/"*"/secrets"*) if app; then refuse 403 "Resource not accessible by integration"; fi; answer secrets ;;
+  *"/environments?"*) answer environments ;;
   *"/rules/branches/"*) answer rules ;;
   *"/runs?"*) answer runs ;;
   *"/actions/workflows?"*) answer workflows ;;
@@ -2107,6 +2110,8 @@ check "by default every read goes with the owner's login, as before" \
   '.status == 0 and (.log | length > 10 and all(startswith("no-token ")))
    and (.state.repos[0] | .alerts.status == "ok" and .secrets.status == "ok" and .branches.status == "ok"
      and .required_checks_unread == false and .repo.allow_auto_merge == true)' "$ra_owner"
+check "a secret kept in an environment is listed with the repository's, under its environment's name" \
+  '.state.repos[0].secrets == {status: "ok", items: [{name: "release/RELEASE_PAT", updated_at: "2026-08-01T00:00:00Z"}]}' "$ra_owner"
 check "with read_as app every read carries the App's read token" \
   '.status == 0 and (.log | length > 10 and all(startswith("read-token ")))' "$ra_app"
 check "what the App may not read is recorded as unreadable, and what it may is read" \
@@ -2206,7 +2211,7 @@ mkdir -p "$rf_dir/kogut/bin"
 cp -R scripts "$rf_dir/kogut/"
 jq --arg p "$rf_dir/clone" '(.repos[] | select(.name == "flakemetry") | .path) = $p' kogut.config.json >"$rf_dir/kogut/kogut.config.json"
 cat >>"$rf_dir/kogut/scripts/lib.sh" <<'EOF'
-kogut_app_token() { echo test-token; }
+kogut_app_token() { echo "app-token $2" >>"$RF_LOG"; echo test-token; }
 kogut_scan() { cat >/dev/null; }
 EOF
 cat >"$rf_dir/kogut/bin/gh" <<'EOF'
@@ -2336,6 +2341,10 @@ check "every write went out as the App, the PR has the comment, and the worktree
      and .worktree == "gone"' \
   "$(jq -n --rawfile log "$rf_dir/gh.log" --rawfile comment "$rf_dir/comment" \
     --arg worktree "$([ -e "$rf_wt" ] && echo there || echo gone)" '{$log, $comment, $worktree}')"
+check "the token may comment on the PR, which GitHub counts as a pull request write, not an issue one" \
+  '[.log | split("\n")[] | select(startswith("app-token ")) | ltrimstr("app-token ") | fromjson]
+     | length == 1 and .[0].pull_requests == "write" and .[0].contents == "write" and (.[0] | has("issues") | not)' \
+  "$(jq -n --rawfile log "$rf_dir/gh.log" '{$log}')"
 rf_again="$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
 check "a PR that holds the base already has nothing to refresh, and no worktree is left" \
   '.status != 0 and (.out | contains("#7 already holds main at '"${rf_base:0:7}"': there is nothing to refresh")) and .worktree == "gone"' \
@@ -2525,6 +2534,44 @@ scripts="$(find scripts -type f -exec basename {} \; | jq -Rsc 'split("\n") | ma
 check "the README links every script, and no script that is gone" \
   '([.r | scan("\\(scripts/([A-Za-z0-9._-]+)\\)") | .[0]] | unique) == .s' \
   "$(jq -n --rawfile r README.md --argjson s "$scripts" '{r: $r, s: $s}')"
+
+echo
+echo "App tokens"
+# lib.sh's own kogut_app_token, with the JWT and curl faked: what it asks GitHub
+# for, and what it refuses before asking.
+at_dir="$(mktemp -d)"
+mkdir "$at_dir/bin"
+cat >"$at_dir/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$AT_LOG"
+case "$*" in
+  *access_tokens*) echo '{"token": "test-token"}' ;;
+  *) echo '{"id": 1}' ;;
+esac
+EOF
+chmod +x "$at_dir/bin/curl"
+at_run() {
+  local out status
+  : >"$at_dir/log"
+  set +e
+  out="$(AT_LOG="$at_dir/log" PATH="$at_dir/bin:$PATH" \
+    bash -c 'source scripts/lib.sh; kogut_app_jwt() { echo test-jwt; }; kogut_app_token "$@"' _ "$@" 2>"$at_dir/err")"
+  status=$?
+  set -e
+  jq -n --arg out "$out" --rawfile err "$at_dir/err" --rawfile log "$at_dir/log" --argjson status "$status" \
+    '{status: $status, out: $out, err: $err, log: $log}'
+}
+check "a token that names no permissions is refused before GitHub is asked" \
+  '.status != 0 and (.err | contains("needs the permissions")) and .log == ""' "$(at_run flakemetry)"
+check "a permission is read or write, nothing else" \
+  '.status != 0 and .log == ""' "$(at_run flakemetry '{"contents":"admin"}')"
+check "a token carries the permissions named, for one repository" \
+  '.status == 0 and .out == "test-token"
+     and (.log | contains("{\"repositories\":[\"flakemetry\"],\"permissions\":{\"issues\":\"write\"}}"))' \
+  "$(at_run flakemetry '{"issues":"write"}')"
+check "every script names the permissions its token needs" \
+  '. == ""' "$({ grep -nE 'kogut_app_token "\$[a-z_]+"[[:space:]]*(2>[^)]*)?\)' scripts/*.sh || true; } | jq -Rs .)"
+rm -rf "$at_dir"
 
 echo
 echo "$passed passed, $failed failed"

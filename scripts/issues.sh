@@ -64,7 +64,7 @@ for repo in $names; do
   full="$(kogut_owner)/$repo"
   # A repository the owner has not installed the App on yet is skipped, and says
   # so; any other refusal stops the run.
-  if ! token="$(kogut_app_token "$repo" 2>"$err")"; then
+  if ! token="$(kogut_app_token "$repo" '{"issues":"write"}' 2>"$err")"; then
     if why="$(kogut_app_missing "$repo")"; then
       echo "$repo: skipped, $why"
       continue
