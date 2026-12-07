@@ -53,7 +53,7 @@ if [ "$dry_run" = true ]; then
 fi
 
 # Checked before use: an empty GH_TOKEN would make gh write as the owner.
-token="$(kogut_app_token "$repo")"
+token="$(kogut_app_token "$repo" '{"issues":"write"}')"
 [ -n "$token" ] || die "no token from the kogut App for $repo"
 if [ "$plan" = true ]; then
   # In a subshell, so GH_TOKEN goes no further than this call.

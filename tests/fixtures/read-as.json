@@ -45,6 +45,8 @@
     "runs": { "workflow_runs": [] },
     "alerts": [],
     "secrets": { "total_count": 0, "secrets": [] },
+    "environments": { "total_count": 2, "environments": [{ "name": "github-pages" }, { "name": "release" }] },
+    "environment_secrets": { "total_count": 1, "secrets": [{ "name": "RELEASE_PAT", "created_at": "2026-08-01T00:00:00Z", "updated_at": "2026-08-01T00:00:00Z" }] },
     "pulls": { "data": { "repository": { "pullRequests": { "nodes": [] } } } },
     "refs": {
       "data": {

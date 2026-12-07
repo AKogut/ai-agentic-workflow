@@ -25,8 +25,7 @@
       "Bash(gh issue view:*)",
       "Bash(gh issue list:*)",
       "Bash(gh api *)",
-      "Bash(curl -s https://registry.npmjs.org/*)",
-      "Bash(curl -s https://rubygems.org/api/*)"
+      "Bash(./scripts/registry.sh:*)"
     ],
     "ask": [
       "Bash(./scripts/merge-dependabot.sh:*)",
@@ -77,7 +76,29 @@
       "Bash(gh repo edit:*)",
       "Bash(gh repo delete:*)",
       "Bash(gh workflow disable:*)",
-      "Bash(gh *pr merge*--admin*)"
+      "Bash(gh *pr merge*--admin*)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.ssh/**)",
+      "Read(**/*.pem)",
+      "Bash(gh auth token*)",
+      "Bash(gh auth *--show-token*)",
+      "Bash(security find-generic-password*)",
+      "Bash(security find-internet-password*)",
+      "Bash(security dump-keychain*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Grep|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "worktree": {

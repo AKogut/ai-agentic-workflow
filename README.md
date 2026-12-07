@@ -158,13 +158,15 @@ flowchart LR
 
 kogut reads text written by strangers. Dependabot copies upstream release notes into its PRs verbatim, and CI logs can contain anything. The design assumes that text is hostile.
 
-- **Least privilege.** [`.claude/settings.json`](.claude/settings.json) allows only read-only commands and the kogut scripts. Merges, PRs, issue changes, `git push`, a `gh api` call that writes and a `curl` that sends data are `ask` rules: my permission hook approves them for the main session, denies them to kogut's agents, and refuses a short critical list outright (a force-push, a deleted repository, secrets, `--admin`, a lifted hold). Repository edits and `gh pr merge --admin` are denied.
-- **Its own identity.** The GitHub App can write code, PRs, issues and workflow files in the repositories it watches, and nothing else. A script that writes refuses to run without the App's token rather than fall back to mine. Reads can use a read-only App token too, as an opt-in.
+- **Least privilege.** [`.claude/settings.json`](.claude/settings.json) allows only read-only commands and the kogut scripts. Merges, PRs, issue changes, `git push`, a `gh api` call that writes and a `curl` that sends data are `ask` rules: my permission hook approves them for the main session, denies them to kogut's agents, and refuses a short critical list outright (a force-push, a deleted repository, secrets, `--admin`, a lifted hold). Repository edits and `gh pr merge --admin` are denied. The model calls no other host itself: registry lookups go through [`registry.sh`](scripts/registry.sh), which fixes the host and checks the package name.
+- **Its own identity.** The GitHub App can write code, PRs, issues and workflow files in the repositories it watches, and nothing else. A script that writes refuses to run without the App's token rather than fall back to mine, and each token carries only what its one action needs: `issues: write` to file an issue, `contents` and `pull_requests` to merge, `workflows` only when the change touches a workflow. Reads can use a read-only App token too, as an opt-in.
+- **A guard on every call.** A hook, [`guard.sh`](.claude/hooks/guard.sh), reads each command and path before it runs, in every Claude Code session in this repository, kogut's agents included. It refuses anything that would show the model a secret (`.env`, the App's key, `gh`'s token, SSH keys, the keychain, the environment), mint a token in the model's shell, or send a `gh api` read to another host, and it turns any edit of the permission rules, or of itself, into a prompt my permission hook refuses. [Tests](tests/guard.sh) cover each rule.
 - **Policy in code.** The model can hold a PR back but cannot merge past a blocker, and the rules are covered by [tests](tests/run.sh).
 - **Secrets stay local.** Discord webhooks live in a gitignored `.env` the model may not read, and the App's private key lives outside the repository with mode 600. [`notify.sh`](scripts/notify.sh) never prints a URL.
 - **Updates never run locally.** Dependabot branches run only in GitHub's CI. A lockfile is regenerated in lockfile-only mode: no `node_modules`, no lifecycle scripts, no pnpmfile hooks.
 - **A stop switch.** [`hold.sh`](scripts/hold.sh) makes every script that writes refuse a repository, and a switch that cannot be read holds them all.
-- **`main` is protected.** Pull requests only, squash merges, and CI must pass first: lint, policy tests and a gitleaks scan of the full history. Every portfolio repository uses the same ruleset.
+- **`main` is protected.** Pull requests only, squash merges, and CI must pass first: lint, policy tests, the guard's tests and a gitleaks scan of the full history. Every portfolio repository uses the same ruleset.
+- **Pinned actions.** Every action in the portfolio's CI is pinned to a full commit SHA, so a moved tag never reaches a runner, and a CI run from an outside contributor waits for my approval.
 
 The full threat table is in [SECURITY.md](SECURITY.md).
 
@@ -297,6 +299,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `failed-log.sh <repo> <run-id> [context-lines]` | Prints the error annotations and log lines of a failed run, for a diagnosis |
 | `run-cause.sh <repo> <run-id>` | Reduces a failed run to the name of a known failure, which is all `collect.sh` keeps |
 | `releases.sh new <before> <after>` | Lists the releases only the newer lockfile locks. `releases.sh published <days>` dates them on npm |
+| `registry.sh <npm\|rubygems> <package> [<version>]` | What npm or RubyGems says about one package (latest version, release dates, deprecation), with the host fixed: the model's only way to ask a registry |
 | `repo.sh <repo> <grep\|show\|ls\|log> ...` | Reads a watched repository's local clone at its default branch, without checking anything out |
 
 ## Project structure
@@ -307,15 +310,17 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
   agents/                     ci-doctor, upgrade-reviewer, scout, fixer and reviewer, run in parallel
   workflows/kogut-agents.js   runs the planned agents, a few at once, a reviewer per change
   settings.json               what the model may run, must ask for, never runs
+  hooks/guard.sh              checks every tool call: no secrets, no tokens, no other hosts
 scripts/                      the deterministic half: collection, policy and every action
 tests/run.sh                  policy tests against fixed snapshots, with the clock pinned
+tests/guard.sh                a case for each rule of the guard
 docs/                         design decisions
 kogut.config.json             watched repositories, policy numbers, and whom kogut reads as
 ```
 
 | Area | Scripts |
 |---|---|
-| Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq) |
+| Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`registry.sh`](scripts/registry.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq) |
 | Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
 | Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq), [`ideas.jq`](scripts/ideas.jq), [`ideas-out.jq`](scripts/ideas-out.jq), [`propose-ideas.sh`](scripts/propose-ideas.sh) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |
@@ -327,7 +332,8 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 ```sh
 git config core.hooksPath .githooks   # gitleaks scans every commit
 ./tests/run.sh                        # 600+ policy checks
-shellcheck scripts/*.sh tests/*.sh
+./tests/guard.sh                      # the guard's rules
+shellcheck scripts/*.sh tests/*.sh .claude/hooks/*.sh
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
@@ -399,6 +405,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Pages deploys:** a workflow that deploys to GitHub Pages is never retried, because a retry uploads a second artifact; it is started afresh
 - [x] **Retrying a red Dependabot PR:** the failed run of a red Dependabot PR is retried once per head, when the failure does not come from the update
 - [x] **Retrying its own red PR:** the same single retry for a kogut PR whose failure the change did not cause, where a commit would fix nothing
+- [x] **A guard on every call:** a hook that keeps secrets, tokens and other hosts out of the model's reach in every session, App tokens narrowed to each action, and every action in the portfolio's CI pinned to a commit
 
 </details>
 
