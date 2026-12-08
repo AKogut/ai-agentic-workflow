@@ -113,7 +113,8 @@ def closing($today):
 #           social preview finding when what it rests on could not be read in
 #           full, is not gone, so its issue is kept. Neither is a release
 #           finding whose work still waits while a version PR is open: the PR
-#           can still be closed unmerged.
+#           can still be closed unmerged. A release finding in a repository
+#           policy.release_ignore names is closed, and its comment says why.
 def plan($d; $issues; $texts; $today; $home):
   [ ($d.findings[] as $f
       | ([$issues[] | select(.key == $f.key)][0]) as $i
@@ -139,5 +140,8 @@ def plan($d; $issues; $texts; $today; $home):
                 or (.key == "release:unreleased" and $d.release.mechanism == "release"))
               and $d.release.waiting and $d.release.version_prs != [])
         then {action: "keep", number, title, url}
+        elif (.key | startswith("release:")) and $d.release.status == "ignored" then
+          {action: "close", number, title, url,
+           comment: "On \($today) kogut no longer reports this: `policy.release_ignore` names this repository, so kogut does not watch its releases. Closing."}
         else {action: "close", number, title, url, comment: closing($today)} end)
   ];
