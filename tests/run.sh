@@ -187,6 +187,50 @@ check "a lone major and green patches are not held back" \
   '[pr("delta"; 13, 14) | .belongs_with == [] and .ready_to_merge] == [true, true]'
 
 echo
+echo "one release split across PRs"
+ls_fixture=tests/fixtures/lockstep.json
+ls_signals="$(KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq "$ls_fixture")"
+ls_check() { check "$1" "$2" "$ls_signals"; }
+ls_check "vitest in one group and @vitest/coverage-v8 in another block both, each naming the other (flakemetry #588 and #590)" \
+  '[pr("one"; 588, 590) | [.moves_with, .ready_to_merge, .blockers]]
+   == [[[590], false, ["lockstep update split across PRs (@vitest/coverage-v8 and vitest to 5.1.2): take it together with #590"]],
+       [[588], false, ["lockstep update split across PRs (@vitest/coverage-v8 and vitest to 5.1.2): take it together with #588"]]]'
+ls_check "one npm scope taken to one version in two PRs blocks both" \
+  '[pr("one"; 10, 11) | [.moves_with, .ready_to_merge]] == [[[11], false], [[10], false]]
+   and pr("one"; 10).blockers
+     == ["lockstep update split across PRs (@typescript-eslint/eslint-plugin and @typescript-eslint/parser to 8.50.1): take it together with #11"]'
+ls_check "one group that carries both halves is whole" \
+  'pr("one"; 12) | .moves_with == [] and .ready_to_merge'
+ls_check "one family taken to different versions is two releases, not a split" \
+  '[pr("one"; 13, 14) | .moves_with == [] and .ready_to_merge] == [true, true]'
+ls_check "@types/* packages are versioned on their own, so one version ties nothing" \
+  '[pr("one"; 15, 16) | .moves_with == [] and .ready_to_merge] == [true, true]'
+ls_check "a major split keeps its one blocker and gets no second one of the same meaning" \
+  '[pr("one"; 17, 18) | [.belongs_with, .moves_with, .blockers]]
+   == [[[18], [], ["major split across PRs: take it together with #18"]], [[17], [], ["major split across PRs: take it together with #17"]]]'
+ls_check "a PR in another directory updates another lockfile, so it splits nothing" \
+  '[pr("one"; 19, 20) | [.directory, .moves_with, .ready_to_merge]] == [["/app", [], true], ["/", [], true]]'
+ls_check "a group across several directories names none, so it may be the other half in any of them" \
+  '[pr("one"; 21, 22) | [.directory, .moves_with]] == [["/web", [22]], [null, [21]]]'
+check "the same update in several PRs is no split" '[pr("delta"; 19, 20, 24) | .moves_with] == [[], [], []]'
+ls_check "the scheduled job keeps a split PR out, with the gate's reason" \
+  'pr("one"; 588).auto_merge | (.eligible | not) and any(.why[]; startswith("not ready: lockstep update split across PRs"))'
+check "only Dependabot's PRs count: the owner's PR with the other half splits nothing" \
+  'pr("one"; 588) | .moves_with == [] and .ready_to_merge' \
+  "$(jq '.repos[0].prs |= map(if .number == 590 then .author.login = "example" else . end)' "$ls_fixture" |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "only PRs of the same repository count" \
+  '[pr("one"; 588), pr("two"; 590) | .moves_with == [] and .ready_to_merge] == [true, true]' \
+  "$(jq '.repos = [(.repos[0] | .prs |= map(select(.number != 590))), (.repos[0] | .name = "two" | .prs |= map(select(.number != 588)))]' "$ls_fixture" |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "the digest lists a split PR as stuck, with the packages and the version" \
+  '.[0].text | contains("- [#588](https://example.com/one/pull/588): lockstep update split across PRs (@vitest/coverage-v8 and vitest to 5.1.2): take it together with #590")' \
+  "$(jq -c -f scripts/digest.jq <<<"$ls_signals")"
+check "a split that is no major starts no upgrade reviewer, and a major split still gets one" \
+  '[.run[] | select(.role == "upgrade-reviewer") | [.prs[].number]] == [[17, 18]]' \
+  "$(jq -c '{mode: "sweep", repos, shared_updates, holds: {}, busy: {}, limit: 3}' <<<"$ls_signals" | jq -c -f scripts/agent-plan.jq)"
+
+echo
 echo "pull requests"
 check "the owner's PRs are kept apart and go stale after 7 days" \
   'repo("alpha") | (.other_prs | map(.number)) == [5] and (.other_prs[0] | .stale and .author == "example")'
