@@ -36,7 +36,7 @@
 
 What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
 
-| **82** | **90** | **46** | **66** | **815** |
+| **82** | **90** | **46** | **66** | **829** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
@@ -415,6 +415,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Workflows that cannot start:** a workflow GitHub refuses to start, on any branch or event, is a finding of its own, and is never retried
 - [x] **Docs that disagree with the code:** a Node version the docs state that the pin and `engines` do not, and a social preview older than its page, read as numbers and dates only
 - [x] **Merged work that waits for a release:** changesets left a week with no version PR, and features and fixes left a week since the latest GitHub release, read as package names, bumps, commit types and dates only
+- [x] **A read that fails is no answer:** a workflow whose file could not be read is neither retried nor started, and a Dependabot PR whose comments could not be read gets no command, so an outage never passes for a file or a PR that says no
 
 </details>
 

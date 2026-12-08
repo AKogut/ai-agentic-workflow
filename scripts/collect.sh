@@ -354,8 +354,12 @@ collect_repo() {
   # comments, where Dependabot says why it cannot rebase and where kogut's own
   # commands show. Asking for the last few of each keeps the query small. The head
   # commit's message and authors are what the auto-merge rule reads.
+  # No comments would read as no command asked and no answer from Dependabot on
+  # this head, so the same command could go out again under the owner's login.
+  # A read that fails, or a Dependabot PR it did not return, leaves that PR's
+  # timeline unread instead, and signals.jq offers no command or retry for it.
   # shellcheck disable=SC2016 # $owner and $name are GraphQL variables
-  api_or '[]' graphql -F owner="$owner" -F name="$repo" -f query='
+  gh api graphql -F owner="$owner" -F name="$repo" -f query='
     query($owner: String!, $name: String!) {
       repository(owner: $owner, name: $name) {
         pullRequests(states: OPEN, first: 100) {
@@ -372,14 +376,18 @@ collect_repo() {
          head_message: .commits.nodes[0].commit.message,
          head_authors: [.commits.nodes[0].commit.authors.nodes[]? | .user.login],
          comments: [.comments.nodes[] | {author: {login: .author.login}, createdAt, body: .body[0:500]}]}]' \
-    >"$dir/dependabot-prs.json"
+    >"$dir/dependabot-prs.json" 2>/dev/null || echo null >"$dir/dependabot-prs.json"
   # A kogut PR with no answer on what it locks, after a failure or past the first
-  # 10, counts as unread, so it is held rather than passed.
+  # 10, counts as unread, so it is held rather than passed. A Dependabot PR the
+  # read above did not return has its timeline unread.
   jq --slurpfile kogut "$dir/kogut-prs.json" --slurpfile dependabot "$dir/dependabot-prs.json" \
     --arg app "app/$(kogut_app_slug)" \
-    'map(. as $pr | . + ([$kogut[0][], $dependabot[0][] | select(.number == $pr.number)][0] // {})
+    '($dependabot[0] // []) as $timelines
+    | map(. as $pr | . + ([$kogut[0][], $timelines[] | select(.number == $pr.number)][0] // {})
       | if .author.login == $app and .new_releases == null then
           .new_releases = {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["what the PR locks could not be read"]}
+        elif .author.login == "app/dependabot" and ([$timelines[] | select(.number == $pr.number)] == []) then
+          .timeline_unread = true
         else . end)' \
     "$dir/prs.json" >"$dir/prs-merged.json" && mv "$dir/prs-merged.json" "$dir/prs.json"
 
@@ -391,14 +399,38 @@ collect_repo() {
   # branch, whether it can be started by hand, whether its schedule can cancel
   # a run started by hand and whether it deploys to Pages; and, when it is red,
   # why its latest run failed.
+  # Every flag is false when the file says nothing, and false is the side that
+  # acts: a retry of a Pages deploy, a dispatch its schedule would cancel. So a
+  # read that fails must not pass for a file without those lines: it leaves the
+  # file "unread", and signals.jq then runs nothing for the workflow. Only
+  # GitHub's 404 means there is no file ("missing"), as for its own dynamic
+  # workflows, such as Dependabot Updates, whose paths name none and are not
+  # requested. A path outside the usual characters is not requested either, and
+  # stays unread.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable scheduled cancels pages latest cause
+  local path text dispatchable scheduled cancels pages latest cause workflow_file read_status
   while read -r id path; do
     gh api "repos/$full/actions/workflows/$id/runs?branch=$branch&per_page=$window&exclude_pull_requests=true" \
       --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, run_attempt, head_sha,
               triggered_by: .triggering_actor.login, url: .html_url}]}" \
       </dev/null >"$dir/runs/$id.json"
-    text="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$full/contents/$path?ref=$branch" </dev/null 2>/dev/null)" || text=""
+    workflow_file=ok text=""
+    case "$path" in
+      dynamic/*) workflow_file=missing ;;
+      *)
+        if [[ "$path" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+          read_status=0
+          text="$(branch_file "$full" "$branch" "$path" "$dir/workflow.err" </dev/null)" || read_status=$?
+          case "$read_status" in
+            0) ;;
+            1) workflow_file=missing ;;
+            *) workflow_file=unread ;;
+          esac
+        else
+          workflow_file=unread
+        fi
+        ;;
+    esac
     dispatchable=false scheduled=false cancels=false pages=false
     if grep -Eq '^[^#]*workflow_dispatch' <<<"$text"; then dispatchable=true; fi
     if grep -Eq '^[^#]*cron:' <<<"$text"; then scheduled=true; fi
@@ -419,9 +451,10 @@ collect_repo() {
       dynamic/*) ;;
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
     esac
-    jq -cn --arg id "$id" --argjson dispatchable "$dispatchable" --argjson scheduled "$scheduled" \
-      --argjson cancels "$cancels" --argjson pages "$pages" --argjson cause "$cause" \
-      '{($id): {dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, pages: $pages, cause: $cause}}' \
+    jq -cn --arg id "$id" --arg file "$workflow_file" --argjson dispatchable "$dispatchable" \
+      --argjson scheduled "$scheduled" --argjson cancels "$cancels" --argjson pages "$pages" --argjson cause "$cause" \
+      '{($id): {file: $file, dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, pages: $pages,
+        cause: $cause}}' \
       >"$dir/dispatch/$id.json"
   done < <(jq -r '.[] | select(.state == "active") | "\(.id) \(.path)"' "$dir/workflows.json")
   find "$dir/runs" -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/runs.json"

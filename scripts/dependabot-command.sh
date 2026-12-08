@@ -45,7 +45,9 @@ proposed="$(jq -r '.command.name // empty' <<<"$verdict")"
 if [ "$proposed" != "$command" ]; then
   asked="$(jq -r '.asked | if . then "kogut asked for a \(.command) at \(.at), and the head has not changed since" else empty end' <<<"$verdict")"
   note="$(jq -r '.dependabot_note | if . then "Dependabot said: \(.text)" else empty end' <<<"$verdict")"
-  die "$repo #$pr: the rules call for ${proposed:-no command}, not $command${asked:+; $asked}${note:+; $note}"
+  unread="$(jq -r 'if .timeline_unread == true then
+      "its head commit and comments could not be read, so a command already asked on this head would not show: try again" else empty end' <<<"$verdict")"
+  die "$repo #$pr: the rules call for ${proposed:-no command}, not $command${asked:+; $asked}${note:+; $note}${unread:+; $unread}"
 fi
 reason="$(jq -r '.command.reason' <<<"$verdict")"
 title="$(jq -r '.title' <<<"$verdict")"

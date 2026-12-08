@@ -379,8 +379,13 @@ def auto_merge_rule($p; $red):
 # A red PR that no command would give a new head names the failed Actions runs
 # a retry may clear (`retry`). Whether the failure comes from the update is the
 # reader's call, and run-workflow.sh retries each run once.
+# A PR whose head commit and comments could not be read (`timeline_unread`)
+# gets neither: without its comments, a command the owner already asked on this
+# head, or Dependabot's answer to it, looks like none, and the command would go
+# out again under the owner's login.
 def dependabot_command($owner; $base_at):
   checks as $c
+  | (.timeline_unread == true) as $unread
   | (.head_committed_at // .createdAt) as $head_at
   | ([.comments[]? | select(.createdAt > $head_at)] | sort_by(.createdAt)) as $since
   | ([$since[] | select((.author.login | is_app("dependabot"))
@@ -389,7 +394,7 @@ def dependabot_command($owner; $base_at):
       and (.body // "" | test("^@dependabot (rebase|recreate)\\s*$")))] | last) as $asked
   | ((now_ts - ($head_at | fromdateiso8601)) / 86400) as $head_age
   | ([$c[] | select(.result | bad_result) | .at // empty] | max) as $failed_at
-  | (if $asked then null
+  | (if $unread or $asked then null
      elif $note then
        (if $note.body // "" | test("edited by someone other than Dependabot") then
           {name: "recreate", reason: "someone other than Dependabot edited it, so Dependabot will not rebase it"}
@@ -408,10 +413,11 @@ def dependabot_command($owner; $base_at):
       asked: ($asked | if . then {command: (.body | capture("^@dependabot (?<c>[a-z]+)").c), at: .createdAt} else null end),
       command: $command,
       retry: (
-        if checks_state($c) == "red" and $command == null and $asked == null
+        if checks_state($c) == "red" and $command == null and $asked == null and ($unread | not)
           and .mergeable == "MERGEABLE" and $failed_runs != [] then
           {runs: $failed_runs, reason: "red on its current head, and no command would give it a new one"}
-        else null end)
+        else null end),
+      timeline_unread: $unread
     };
 
 # The cooldown on what a kogut PR locks. A lockfile kogut regenerated can take in
@@ -1094,6 +1100,11 @@ def ci_action($w; $runs; $head_sha; $app; $p):
 # crons by hours, so no clock says when that is. A day on the default branch does
 # not depend on the delay: a daily schedule has covered the head by then, and then
 # the run on the head decides. It goes by the head's date, so without one it waits.
+# Whether a workflow deploys to Pages, can be started by hand or has a schedule
+# that cancels comes from its file, and a file collect.sh could not read
+# (`file` is "unread") says none of it: each of those is false then, the side
+# that retries a Pages deploy or starts a run its schedule cancels. So nothing
+# runs until a read succeeds. A snapshot from before `file` judges as it did.
 def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
   ci_action($w; $runs; $head_sha; $app; $p) as $action
   | if $w.health.latest.conclusion == "startup_failure" then
@@ -1102,6 +1113,8 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
       {action: null, held: "the run failed on a refused token (\($w.cause.signature)), and a retry cannot fix that: the owner has to replace it"}
     elif $w.cause.kind == "dependabot" then
       {action: null, held: "Dependabot could not make the update (\($w.cause.signature)), and a retry gives the same answer: a fix that lifts the package clears it"}
+    elif $w.file == "unread" then
+      {action: null, held: "its workflow file could not be read on the default branch, so kogut cannot tell whether it deploys to Pages, can be started by hand or has a schedule that would cancel the run: nothing runs until the next collection reads it"}
     elif $action.name == "dispatch" and $w.scheduled == true and $w.cancels == true
       and ($head_at == null or ($head_at | days_since) < 1) then
       {action: null, held: "its schedule can still cover this head and would cancel a run started by hand (cancel-in-progress)"}
