@@ -3012,6 +3012,32 @@ check "the summary lists both under what waits for you, with links, and the owne
   "$(rl="$(rl_with "$rl_pr open_pr(\"quiet\"; pr(606; \"chore(release): v2.1.0\"; \"x\"; \"example\"; false))")"
     jq -c --argjson reports "$(rl_digest "$rl")" -f scripts/summary.jq <<<"$rl")"
 
+# policy.release_ignore: ephemeral-k8s-test-envs is in maintenance mode and
+# restful-booker-api-testing is a test suite nobody installs, so their releases
+# are milestones nothing waits for.
+rl_ignored="$(rl_with '.policy.release_ignore = ["pkgs", "app"]')"
+rl_check "a repository release_ignore names is judged to wait for nothing, with changesets or with a release" \
+  '[rel("pkgs", "app") | [.status, .mechanism, .judged, .waiting, .flagged]] == [["ignored", null, true, false, false], ["ignored", null, true, false, false]]
+   and release_keys == []' "$rl_ignored"
+rl_check "the others are judged as before" \
+  'release_keys == ["app release:unreleased"] and rel("quiet").status == "ok"' "$(rl_with '.policy.release_ignore = ["pkgs"]')"
+rl_check "a read that failed there says nothing either" \
+  'rel("pkgs") | .status == "ignored" and .judged and (.flagged | not)' \
+  "$(rl_with '.policy.release_ignore = ["pkgs"] | .repos[0].release = {status: "unavailable", changesets: null, latest: null}')"
+check "its open release issue closes, and the comment says why" \
+  '. == [{action: "close", number: 7, title: "Release: 3 changesets wait for a version PR", url: "u7",
+     comment: "On 2026-12-16 kogut no longer reports this: `policy.release_ignore` names this repository, so kogut does not watch its releases. Closing."}]' \
+  "$(rl_plan "$rl_ignored" pkgs "$rl_issues")"
+check "and so does one whose release could not be read, or whose version PR is open" \
+  '[.[] | .[] | .action] == ["close", "close"]' \
+  "$(jq -cs . <<<"$(rl_plan "$(rl_with '.policy.release_ignore = ["pkgs"] | .repos[0].release = {status: "unavailable", changesets: null, latest: null}')" pkgs "$rl_issues")
+    $(rl_plan "$(rl_with "$rl_pr open_pr(\"pkgs\"; pr(602; \"chore: version packages\"; \"x\"; \"example\"; false)) | .policy.release_ignore = [\"pkgs\"]")" pkgs "$rl_issues")")"
+check "the digest says nothing of its releases, not even a failed read, and still lists a release PR the owner opened there" \
+  '(.[0] | .status == "green" and (.text | contains("Release") | not))
+   and (.[1] | .status == "yellow" and (.text | contains("**Release PRs waiting for you:** [#602](https://github.com/example/pkgs/pull/602)") and (contains("**Release:**") | not)))' \
+  "$({ rl_digest "$(rl_with '.policy.release_ignore = ["pkgs"] | .repos[0].release = {status: "unavailable", changesets: null, latest: null}')"
+       rl_digest "$(rl_with "$rl_pr open_pr(\"pkgs\"; pr(602; \"chore: version packages\"; \"x\"; \"example\"; false)) | .policy.release_ignore = [\"pkgs\"]")"; } | jq -cs 'map(.[0])')"
+
 # collect.sh through the fake gh above: one call lists .changeset/ and the
 # latest release, a second reads the changesets chosen.
 check "collect.sh lists .changeset/ and the latest release in one call, and reads only the changesets it may in a second" \
