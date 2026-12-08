@@ -25,7 +25,8 @@
       "Bash(gh issue view:*)",
       "Bash(gh issue list:*)",
       "Bash(gh api *)",
-      "Bash(./scripts/registry.sh:*)"
+      "Bash(./scripts/registry.sh:*)",
+      "Bash(./scripts/verdicts.sh:*)"
     ],
     "ask": [
       "Bash(./scripts/merge-dependabot.sh:*)",
