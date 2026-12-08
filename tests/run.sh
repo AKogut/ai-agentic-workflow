@@ -332,6 +332,215 @@ check "a workflow the owner disabled stays disabled" \
   "$(wf epsilon manual-off) | .state == \"disabled_manually\" and .action == null"
 
 echo
+echo "run-workflow.sh: the workflow file and dispatch inputs"
+# run-workflow.sh in a copy, with the collection, the App's token and gh faked.
+# The rules start the red workflow ios.yml again at the head of main, and kogut's
+# PR #9 is open on kogut/xcode. gh serves the workflow file from RW_FILE, or
+# fails as RW_READ says, and keeps the body of a dispatch.
+rw_dir="$(mktemp -d)"
+mkdir "$rw_dir/bin" "$rw_dir/wf"
+cp -R scripts kogut.config.json "$rw_dir/"
+echo 'kogut_app_token() { echo test-token; }' >>"$rw_dir/scripts/lib.sh"
+cat >"$rw_dir/scripts/collect.sh" <<'EOF'
+#!/usr/bin/env bash
+echo '{"repos": [{"name": "mobile-task-manager-automation",
+  "workflows": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "state": "active"}]}]}' >"$KOGUT_STATE"
+echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "default_branch": "main",
+  "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "held": null, "latest_run": {"id": 70},
+    "action": {"name": "dispatch", "reason": "the last run was on an older commit"}}],
+  "workflows_disabled": [], "dependabot_prs": [],
+  "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in_cooldown": false}]}]}'
+EOF
+cat >"$rw_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "${GH_TOKEN:-no-token} $*" >>"$RW_DIR/gh.log"
+case "$*" in
+  *"/contents/"*)
+    case "${RW_READ:-ok}" in
+      fail) echo '{"message": "Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+      missing) echo '{"message": "Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+    esac
+    cat "$RW_FILE" ;;
+  *"/pulls/9/files"*) echo app/package.json ;;
+  *"/runs?head_sha="*) echo '[]' ;;
+  *"/dispatches"*) cat >"$RW_DIR/body" ;;
+  *) echo "gh: unexpected $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$rw_dir/bin/gh" "$rw_dir/scripts/collect.sh"
+cat >"$rw_dir/wf/choice.yml" <<'EOF'
+name: iOS build
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner image
+        required: true
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - xcode-27
+      verbose:
+        description: More output
+        type: boolean
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+EOF
+cat >"$rw_dir/wf/flow.yml" <<'EOF'
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [macos-26, xcode-27]
+EOF
+cat >"$rw_dir/wf/quoted.yml" <<'EOF'
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        type: choice
+        options:
+          - 'say "hi"'
+EOF
+printf 'on:\n  push:\n' >"$rw_dir/wf/push.yml"
+rw_run() { # the file gh serves, then run-workflow.sh's arguments; status, output, gh calls and body, as JSON
+  local status=0 out file="$rw_dir/wf/$1"
+  shift
+  : >"$rw_dir/gh.log"
+  rm -f "$rw_dir/body"
+  out="$(env -u GH_TOKEN RW_DIR="$rw_dir" RW_FILE="$file" KOGUT_HOLD_FILE=/nonexistent PATH="$rw_dir/bin:$PATH" \
+    "$rw_dir/scripts/run-workflow.sh" mobile-task-manager-automation .github/workflows/ios.yml "$@" 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" --rawfile gh "$rw_dir/gh.log" \
+    --arg body "$(cat "$rw_dir/body" 2>/dev/null || true)" '{$status, $out, $gh, $body}'
+}
+refused='.status != 0 and .body == "" and (.gh | contains("/dispatches") | not)'
+check "a read of the workflow file that fails says so, and is not taken for a file without workflow_dispatch" \
+  "$refused"' and (.out | contains("could not read mobile-task-manager-automation .github/workflows/ios.yml on kogut/xcode (gh: Server Error (HTTP 502)): nothing was done, try again")
+     and (contains("cannot be started by hand") | not))' \
+  "$(RW_READ=fail rw_run choice.yml dispatch --pr 9 --dry-run)"
+check "a file that is not on the branch says so" \
+  "$refused"' and (.out | contains("mobile-task-manager-automation has no .github/workflows/ios.yml on kogut/xcode"))' \
+  "$(RW_READ=missing rw_run choice.yml dispatch --pr 9 --dry-run)"
+check "a file read whole without workflow_dispatch still cannot be started by hand" \
+  "$refused"' and (.out | contains("mobile-task-manager-automation .github/workflows/ios.yml cannot be started by hand on kogut/xcode"))' \
+  "$(rw_run push.yml dispatch --pr 9 --dry-run)"
+check "a read that fails stops a dispatch with inputs on the default branch too" \
+  "$refused"' and (.out | contains("could not read mobile-task-manager-automation .github/workflows/ios.yml on main"))' \
+  "$(RW_READ=fail rw_run choice.yml dispatch --input runner=xcode-27 --dry-run)"
+check "the dry run reads the file on the default branch and shows the inputs it would send" \
+  '.status == 0 and .body == "" and (.gh | contains("contents/.github/workflows/ios.yml?ref=main"))
+   and (.out | contains("would dispatch: iOS build (.github/workflows/ios.yml) on mobile-task-manager-automation, the last run was on an older commit\ninputs: runner=xcode-27\nnot run: --dry-run"))' \
+  "$(rw_run choice.yml dispatch --input runner=xcode-27 --dry-run)"
+check "a choice and one of its options go out in the body, as the App" \
+  '.status == 0 and (.body | fromjson) == {ref: "main", inputs: {runner: "xcode-27"}}
+   and ([.gh | split("\n")[] | select(contains("/dispatches"))] | length == 1 and all(startswith("test-token ")))
+   and (.out | contains("started iOS build on main with runner=xcode-27 as kogut-agent[bot]"))' \
+  "$(rw_run choice.yml dispatch --input runner=xcode-27)"
+check "on a PR's branch the file is read there, and the dispatch goes there" \
+  '.status == 0 and (.body | fromjson) == {ref: "kogut/xcode", inputs: {runner: "macos-26"}}
+   and (.gh | contains("contents/.github/workflows/ios.yml?ref=kogut/xcode"))' \
+  "$(rw_run choice.yml dispatch --pr 9 --input runner=macos-26)"
+check "without inputs the body carries only the ref, and the default branch's file is not read" \
+  '.status == 0 and (.body | fromjson) == {ref: "main"} and (.gh | contains("/contents/") | not)' \
+  "$(rw_run choice.yml dispatch)"
+check "the body is built by jq, so a quote in an option stays inside its value" \
+  '.status == 0 and (.body | fromjson) == {ref: "main", inputs: {label: "say \"hi\""}}' \
+  "$(rw_run quoted.yml dispatch --input 'label=say "hi"')"
+check "an input the file does not declare is refused, with the ones it does" \
+  "$refused"' and (.out | contains("image is not an input of .github/workflows/ios.yml on main (it declares runner, verbose)"))' \
+  "$(rw_run choice.yml dispatch --input image=xcode-27)"
+check "a value that is not one of the options is refused" \
+  "$refused"' and (.out | contains("runner takes one of macos-26, xcode-27, not bogus"))' \
+  "$(rw_run choice.yml dispatch --input runner=bogus)"
+check "an input that is not a choice is refused" \
+  "$refused"' and (.out | contains("verbose is a boolean input of .github/workflows/ios.yml on kogut/xcode: kogut passes only a choice"))' \
+  "$(rw_run choice.yml dispatch --pr 9 --input verbose=true)"
+check "options in a flow-style list are refused, as a form kogut cannot read with certainty" \
+  "$refused"' and (.out | contains("kogut cannot read its inputs with certainty (line 6: options as a flow-style list), so it passes none"))' \
+  "$(rw_run flow.yml dispatch --input runner=xcode-27)"
+check "an input given twice is refused before anything is read" \
+  "$refused"' and .gh == "" and (.out | contains("--input runner is given twice"))' \
+  "$(rw_run choice.yml dispatch --input runner=xcode-27 --input runner=macos-26)"
+for call in 'rerun' 'rerun --pr 9' 'enable'; do
+  # shellcheck disable=SC2086 # the call is split on purpose
+  check "--input with $call is refused before anything is read" \
+    "$refused"' and .gh == "" and (.out | contains("--input goes with dispatch, not '"${call%% *}"'"))' \
+    "$(rw_run choice.yml $call --input runner=xcode-27)"
+done
+check "an input name GitHub would not take is refused" \
+  "$refused"' and .gh == "" and (.out | contains("not an input name: run ner"))' \
+  "$(rw_run choice.yml dispatch --input 'run ner=x')"
+rm -rf "$rw_dir"
+
+# dispatch-inputs.awk on its own: what it reads, and the forms it refuses.
+inputs_of() { # a workflow file's text; the status and output of the reading, as JSON
+  local status=0 out
+  out="$(printf '%s\n' "$1" | awk -f scripts/dispatch-inputs.awk)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
+}
+wd='on:
+  workflow_dispatch:
+    inputs:
+      r:'
+check "a compact list, quoted options, comments and a block description are read" \
+  '. == {status: 0, out: "input\tr\tchoice\noption\tr\ta\noption\tr\tb c\noption\tr\t1.10"}' \
+  "$(inputs_of "$wd
+        # the runner
+        description: |
+          Which one: a or \"b c\"
+          # still the description
+        type: \"choice\" # quoted, as some write it
+        options:
+        - a
+        - b c # two words
+        - \"1.10\"
+  push:
+    branches: [main]")"
+check "a file whose workflow_dispatch declares nothing has no inputs" \
+  '. == {status: 0, out: ""}' "$(inputs_of 'on: [push, workflow_dispatch]')"
+for form in \
+  '        type: choice
+        options:
+          - &x a|an anchor, an alias or a tag' \
+  '        type: choice
+        options:
+          - *x|an anchor, an alias or a tag' \
+  '        type: !!str choice|an anchor, an alias or a tag' \
+  '        type: choice
+        options:
+          - 16.4|a value YAML may read as a boolean, a number, a date or null' \
+  '        type: choice
+        options:
+          - yes|a value YAML may read as a boolean, a number, a date or null' \
+  '        type: choice
+        options:
+          - "a\"b"|an escape in a quoted value' \
+  '        type: choice
+        options:
+          - a
+            b|an option of r kogut cannot read' \
+  '        <<: *base|a property of input r kogut cannot read' \
+  '        type: choice
+        type: string|a second type in input r' \
+  '        deprecationMessage: old|an input property kogut does not know: deprecationMessage' \
+  '        description: "goes on
+          past its line"|a quoted value that goes on past its line' \
+  "$(printf '        type:\tchoice')|a tab" \
+  '        type: choice
+      r:
+        type: choice|a second input named r'; do
+  check "a form kogut cannot read with certainty is refused: ${form##*|}" \
+    '. as $r | $r.status == 1 and ($r.out | test("^line [0-9]+: ") and contains(": " + $r.why))' \
+    "$(inputs_of "$wd
+${form%|*}" | jq -c --arg why "${form##*|}" '. + {why: $why}')"
+done
+
+echo
 echo "hygiene"
 check "a well-kept repository has no hygiene issues" \
   'repo("alpha") | .hygiene_issues == []'

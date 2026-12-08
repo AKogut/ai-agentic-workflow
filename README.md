@@ -36,7 +36,7 @@
 
 What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
 
-| **82** | **90** | **46** | **66** | **776** |
+| **82** | **90** | **46** | **66** | **809** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
@@ -282,6 +282,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `dependabot-command.sh <repo> <pr> <rebase\|recreate>` | Posts `@dependabot rebase` or `recreate` where the rules name it, once per head commit. Under my login, because Dependabot refuses an App |
 | `run-workflow.sh <repo> <workflow file> <rerun\|dispatch\|enable>` | Retries a red workflow's failed jobs, starts it at the current head, or turns a disabled one back on, as `action` in the signals says |
 | `run-workflow.sh <repo> <workflow file> dispatch --pr <n>` | Runs a workflow on the branch of a Dependabot or kogut PR, for a check the PR does not get. A Dependabot PR must be past its cooldown |
+| `run-workflow.sh <repo> <workflow file> dispatch [--pr <n>] --input <name>=<value>` | Passes an input to either dispatch, only a choice input the workflow file declares at the ref it starts, with a value among the options it lists. `--input` may be given once per input |
 | `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red PR of Dependabot's or kogut's, only a run `retry` names and only once per head |
 | `issues.sh [repo ...]` | Opens, updates and closes kogut's issues, one per finding |
 | `fix-start.sh <repo> <slug>` | Starts a fix: a worktree at the default branch, one per repository at a time |
@@ -325,7 +326,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 | Area | Scripts |
 |---|---|
 | Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`registry.sh`](scripts/registry.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq), [`doc-node.jq`](scripts/doc-node.jq), [`changeset.jq`](scripts/changeset.jq) |
-| Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
+| Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dispatch-inputs.awk`](scripts/dispatch-inputs.awk), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
 | Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`verdicts.sh`](scripts/verdicts.sh), [`verdicts.jq`](scripts/verdicts.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq), [`ideas.jq`](scripts/ideas.jq), [`ideas-out.jq`](scripts/ideas-out.jq), [`propose-ideas.sh`](scripts/propose-ideas.sh) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |
 | Reports | [`notify.sh`](scripts/notify.sh), [`digest.sh`](scripts/digest.sh), [`digest.jq`](scripts/digest.jq), [`summary.jq`](scripts/summary.jq), [`progress.sh`](scripts/progress.sh), [`progress.jq`](scripts/progress.jq) |
