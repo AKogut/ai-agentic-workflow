@@ -797,6 +797,12 @@ check "a 5xx on a tool download reads as external, with or without the prefix" \
 check "a download refused with a 4xx is not an outage" \
   'all(.[]; . == {kind: "unknown", signature: null})' \
   "$(jq -cs . <<<"$(cause_of '{"jobs": [{"errors": ["Error: Unexpected HTTP response: 404"], "log": null}]}') $(cause_of '{"jobs": [{"errors": ["Exception in thread \"main\" java.io.IOException: Server returned HTTP response code: 403 for URL: https://services.gradle.org/distributions/gradle-9.3.1-bin.zip"], "log": null}]}')")"
+check "a 5xx from GitHub's API reads as external, from the log" \
+  '. == {kind: "external", signature: "github-api-5xx"}' \
+  "$(cause_of '{"jobs": [{"errors": ["Process completed with exit code 1."], "log": "2026-12-07T20:28:41.1Z GET https://api.github.com/repos/AKogut/ephemeral-k8s-test-envs/actions/runs/45208121833/jobs?per_page=100 failed: 502 {\n  \"message\": \"Server Error\"\n}\n"}]}')"
+check "GitHub's API answering 4xx, or the words in an annotation, is not an outage" \
+  'length == 2 and all(.[]; . == {kind: "unknown", signature: null})' \
+  "$(jq -cs . <<<"$(cause_of '{"jobs": [{"errors": [], "log": "GET https://api.github.com/repos/AKogut/ephemeral-k8s-test-envs/actions/runs/1/jobs failed: 404 {\n"}]}') $(cause_of '{"jobs": [{"errors": ["GET https://api.github.com/repos/AKogut/ephemeral-k8s-test-envs/actions/runs/1/jobs failed: 502 {"], "log": null}]}')")"
 check "a kind download that fails its checksum reads as external, from the log" \
   'all(.[]; . == {kind: "external", signature: "kind-download-corrupt"})' \
   "$(jq -cs . <<<"$(cause_of '{"jobs": [{"errors": [], "log": "sha256sum: WARNING: 1 computed checksum did NOT match\nkind-linux-amd64: FAILED\n"}]}') $(cause_of '{"jobs": [{"errors": [], "log": "sha256sum: '"'"'standard input'"'"': no properly formatted checksum lines found\n"}]}')")"

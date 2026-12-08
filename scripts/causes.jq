@@ -55,6 +55,11 @@ def signatures: [
   # the action's own retries.
   {name: "tool-download-5xx", kind: "external", in: "errors",
    pattern: "^(Error: )?Unexpected HTTP response: 5[0-9]{2}$"},
+  # ephemeral Fleet, 47911550013: the report's own client got a 502 from GitHub's
+  # API on one call, and the retry passed. Only a 5xx: a 4xx is the call's own
+  # mistake or a missing permission, and a retry gives the same answer.
+  {name: "github-api-5xx", kind: "external", in: "log",
+   pattern: "GET https://api\\.github\\.com/[^ ]+ failed: 5[0-9]{2}\\b"},
   # ephemeral Ephemeral environment, 42583637532 and 42583153204: helm/kind-action
   # downloaded something other than the binary or its checksum file.
   {name: "kind-download-corrupt", kind: "external", in: "log",
