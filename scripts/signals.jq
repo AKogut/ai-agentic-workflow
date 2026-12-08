@@ -892,17 +892,23 @@ def releasable: (.type | IN("feat", "fix", "perf")) or .breaking == true;
 # `judged` is false when the read failed or did not reach every changeset or
 # commit, and then an open issue stays open; so does one whose work still
 # waits while a version PR is open, since the PR can still be closed unmerged.
+# policy.release_ignore names the repositories whose releases are milestones
+# rather than something anyone waits for, such as one in maintenance mode or a
+# test suite nobody installs: kogut judges nothing there and says nothing, and
+# an issue it opened before is closed. A release PR the owner opens there is
+# still the owner's to merge, so it is still listed.
 def release_signal($r; $p; $app):
   ($r.release // {status: "unavailable", changesets: null, latest: null}) as $s
   # A snapshot from before the setting existed still gets the default.
   | ($p.release_warn_days // 7) as $warn
   | [$r.prs[] | select(version_pr)
       | {number, url, draft: (.isDraft == true), kogut: (.author.login == "app/\($app)"), created_at: .createdAt}] as $prs
-  | (if $s.status != "ok" then null
+  | ($r.name | IN(($p.release_ignore // [])[])) as $ignored
+  | (if $ignored or $s.status != "ok" then null
      elif $s.changesets != null then "changesets"
      elif $s.latest != null then "release"
      else null end) as $mechanism
-  | {status: (if $mechanism == "changesets" and $s.changesets.status != "ok" then "unavailable" else $s.status end),
+  | {status: (if $ignored then "ignored" elif $mechanism == "changesets" and $s.changesets.status != "ok" then "unavailable" else $s.status end),
      mechanism: $mechanism, warn_days: $warn, version_prs: $prs}
   + if $mechanism == "changesets" then
       $s.changesets as $c
@@ -941,7 +947,7 @@ def release_signal($r; $p; $app):
           waiting: ($l.compare == "ahead" and $changes != []),
           flagged: ($l.compare == "ahead" and $oldest != null and ($oldest | days_since) >= $warn and $prs == [])
         }
-    else {judged: ($s.status == "ok"), waiting: false, flagged: false} end;
+    else {judged: ($ignored or $s.status == "ok"), waiting: false, flagged: false} end;
 
 # What kogut tracks as issues, one per finding. The key stays the same from one
 # run to the next, so a finding's issue is updated instead of opened again, and
