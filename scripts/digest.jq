@@ -8,12 +8,14 @@
 # otherwise. A Node line on maintenance is only mentioned; past its end of life
 # or outside engines, it makes the report yellow, and so does a secret old
 # enough that it may have expired, a Node version the docs state that the pin
-# disagrees with, or a social preview older than its page. A part that could
-# not be read is said and changes nothing. A hold, what auto-merge did today
-# and a kogut PR waiting for the cooldown on what it locks are only said, and do
-# not change the colour. PRs and issues show as numbers, without their titles,
-# and docs as their paths and the Node majors they state, so no text from
-# anyone else reaches a channel. The top of the input carries holds,
+# disagrees with, a social preview older than its page, merged work left
+# unreleased past policy.release_warn_days, or a release PR the owner opened
+# and has not merged. A part that could not be read is said and changes
+# nothing. A hold, what auto-merge did today and a kogut PR waiting for the
+# cooldown on what it locks are only said, and do not change the colour. PRs
+# and issues show as numbers, without their titles, docs as their paths and the
+# Node majors they state, and changesets as their packages and bumps, so no
+# text from anyone else reaches a channel. The top of the input carries holds,
 # {repo: why}, and auto_merged, today's records from auto-merge.sh.
 
 def link: "[#\(.number)](\(.url))";
@@ -25,6 +27,25 @@ def plural($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
 
 def cooldown_only: .blockers != [] and all(.blockers[]; startswith("younger than"));
 
+# Where to see what merged since the latest release: a compare view when the
+# tag is a plain name, else the release's page.
+def release_url($url; $branch):
+  if (.tag // "" | test("^[A-Za-z0-9._-]+$")) then "\($url)/compare/\(.tag)...\($branch)"
+  else .url // "\($url)/releases" end;
+
+# What waits for a release, in one sentence, from the release signal.
+def unreleased($url; $branch):
+  if .mechanism == "changesets" then
+    "\(.count) changeset\(if .count == 1 then " waits" else "s wait" end) for a version PR, the oldest since \(.oldest_at[0:10])"
+    + (if .packages == [] then "." else ": \(.packages | map("`\(.package)` \(.bump)") | join(", "))." end)
+  else
+    "\(.count) change\(if .count == 1 then "" else "s" end) merged since [\(.tag // "the latest release")](\(release_url($url; $branch)))"
+    + " \(if .count == 1 then "is" else "are" end) not released ("
+    + (.by_type | to_entries | map("\(.value) \(.key)") | join(", "))
+    + (if .breaking > 0 then ", \(.breaking) breaking" else "" end)
+    + "), the oldest since \(.oldest_at[0:10])."
+  end;
+
 def report($root):
   if .error then {name, status: "yellow", text: "Could not read this repository: \(.error)"}
   else
@@ -33,6 +54,11 @@ def report($root):
     | [(.ci_startup.workflows // [])[] | select(.flagged)] as $cannot_start
     | (.docs.stale // []) as $stale_docs
     | (.social_preview.stale == true) as $stale_preview
+    | (.release // {}) as $rel
+    | ($rel.flagged == true) as $unreleased
+    # A release PR kogut opened is listed with kogut's PRs, and a draft is the
+    # owner's work in progress.
+    | [($rel.version_prs // [])[] | select((.kogut | not) and (.draft | not))] as $release_prs
     | [.dependabot_prs[] | select(.ready_to_merge)] as $ready
     | [.dependabot_prs[] | select(cooldown_only)] as $waiting
     | [.dependabot_prs[] | select((.ready_to_merge | not) and (cooldown_only | not))] as $stuck
@@ -47,6 +73,7 @@ def report($root):
     | [.other_prs[] | select(.stale)] as $stale
     | [.workflows_disabled[] | select(.action != null)] as $disabled
     | (.url) as $url
+    | (.default_branch // "main") as $rel_branch
     | (.name) as $name
     # Today's records, the latest for each PR, since a later run can settle a refusal.
     | [($root.auto_merged // [])[] | select(.repo == $name)] as $records
@@ -88,6 +115,9 @@ def report($root):
         line("Docs"; if (.docs.status // "ok") == "unavailable" then "could not be read." else "" end),
         line("Social preview"; if $stale_preview then
           "the image last changed on \(.social_preview.png_at[0:10]), and the page it is rendered from on \(.social_preview.html_at[0:10])." else "" end),
+        line("Release"; if $unreleased then $rel | unreleased($url; $rel_branch) else "" end),
+        line("Release"; if ($rel.status // "ok") == "unavailable" then "could not be read." else "" end),
+        line("Release PRs waiting for you"; $release_prs | links),
         line("Old secrets"; if $old_secrets == [] then "" else
           ($old_secrets | map("`\(.name)`, \(.age_days) days") | join("; "))
           + (if ($old_secrets | length) == 1 then ": old enough that it may have expired."
@@ -103,8 +133,8 @@ def report($root):
         name,
         status: (
           if $red != [] or $cannot_start != [] or (($s.critical // 0) + ($s.high // 0)) > 0 then "red"
-          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets + $stale_docs) != []
-            or .hygiene_issues != [] or $rt.flagged == true or $stale_preview then "yellow"
+          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets + $stale_docs + $release_prs) != []
+            or .hygiene_issues != [] or $rt.flagged == true or $stale_preview or $unreleased then "yellow"
           else "green" end),
         text: ([if $auto_merged == [] then "*Daily digest: read-only, nothing was changed.*"
                 else "*Daily digest: the merges below are all kogut changed.*" end]
@@ -113,6 +143,7 @@ def report($root):
                    or startswith("**kogut PRs in cooldown")
                    or startswith("**Merged branches") or startswith("**Secrets:")
                    or startswith("**Startup failures:") or . == "**Docs:** could not be read."
+                   or . == "**Release:** could not be read."
                    or (startswith("**Node") and $rt.flagged != true)) | not))) == []
              then ["Nothing needs you."] else [] end)
           + $lines | join("\n"))

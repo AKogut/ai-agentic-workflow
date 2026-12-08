@@ -2727,6 +2727,8 @@ case "$*" in
   *"/contents/"*) refuse 404 "Not Found" ;;
   *"/commits/"*) answer commit ;;
   *"refs(refPrefix"*) answer refs ;;
+  *"latestRelease"*) answer release_list ;;
+  *"history(path:"*) answer changeset_text ;;
   *"history(first: 1"*) if [ -n "${FAKE_DOCS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer docs_list ;;
   *"isBinary"*) answer docs_text ;;
   *graphql*) answer pulls ;;
@@ -2847,6 +2849,208 @@ check "the alerts issue stays open while the alerts could not be read" \
 check "and closes once they read clean" \
   '.[0] | .action == "close" and (.comment | contains("no critical or high Dependabot alerts are open"))' \
   "$(ra_plan '{"findings": [], "hygiene": {"dependabot_alerts": "ok"}, "runtime": {"judged": true}, "secrets": {"status": "ok"}}')"
+echo
+echo "merged work that waits for a release"
+# changeset.jq on texts built in jq, where \($q) is a single quote.
+cs_of() { jq -cn --arg q "'" "$1" | jq -c -f scripts/changeset.jq; }
+check "a changeset's frontmatter is read as packages and bumps, quoted or not, each package once at its highest bump" \
+  '. == [{added_at: "2026-12-08T11:35:02Z", releases: [{package: "@example/reporter", bump: "minor"}, {package: "@example/sdk", bump: "patch"}, {package: "plain-name", bump: "major"}]},
+         {added_at: null, releases: [{package: "x", bump: "patch"}]}]' \
+  "$(cs_of '[{text: "---\n\($q)@example/reporter\($q): patch\n\"@example/sdk\": patch\nplain-name: major\n\n@example/reporter: minor\n---\n\nThe summary.\n", at: "2026-12-08T11:35:02Z"},
+            {text: "\r\n---\r\n\($q)x\($q): patch\r\n---\r\n", at: "yesterday"}]')"
+check "an empty changeset releases nothing" '. == [{added_at: null, releases: []}]' "$(cs_of '[{text: "---\n---\n\nNothing to release.\n", at: null}]')"
+check "any other line, or no frontmatter, is read as nothing" \
+  'length == 13 and all(.[]; .releases == null)' \
+  "$(cs_of '[{text: "---\nx: none\n---\n"}, {text: "---\nX: patch\n---\n"}, {text: "---\n_x: patch\n---\n"}, {text: "---\n.x: patch\n---\n"},
+             {text: "---\n# a comment\nx: patch\n---\n"}, {text: "---\nx: patch extra\n---\n"}, {text: "---\n\($q)x\": patch\n---\n"},
+             {text: "---\nx: patch\nsummary: hello\n---\n"}, {text: "---\nx: patch\n"}, {text: "x: patch\n"},
+             {text: "---\n\($q)@a/b/c\($q): patch\n---\n"}, {text: ("---\n" + ("a" * 215) + ": patch\n---\n")}, {text: null}]')"
+check "the answer carries no text from the file" \
+  'all(.[]; keys == ["added_at", "releases"]) and (tojson | contains("SENTINEL") | not)' \
+  "$(cs_of '[{text: "---\nx: patch\n---\nSENTINEL\n", at: null}, {text: "---\nSENTINEL: patch\n---\n", at: "SENTINEL"}]')"
+
+# The policy on tests/fixtures/release.json, with the clock 8 days after pkgs'
+# oldest changeset and 11 after the oldest fix app has not released.
+rl_fixture=tests/fixtures/release.json
+rl_signals() { KOGUT_NOW="${1:-2026-12-16T12:00:00Z}" jq -c -f scripts/signals.jq; }
+rl="$(rl_signals <"$rl_fixture")"
+# rl_with <jq program> [clock]: the policy on the fixture changed by the program.
+rl_with() { jq -c "$1" "$rl_fixture" | rl_signals "${2:-}"; }
+# An open PR as gh pr list gives it, added to a repository of the fixture.
+rl_pr='def pr($n; $title; $head; $author; $draft): {number: $n, title: $title, headRefName: $head, author: {login: $author},
+    isDraft: $draft, createdAt: "2026-12-15T09:00:00Z", mergeable: "MERGEABLE", statusCheckRollup: [],
+    url: "https://github.com/example/pkgs/pull/\($n)"};
+  def open_pr($repo; $pr): (.repos[] | select(.name == $repo) | .prs) += [$pr];'
+rl_helpers='def r($n): .repos[] | select(.name == $n); def rel($n): r($n).release;
+  def release_keys: [.repos[] | .name as $n | .findings[] | select(.kind | startswith("release-")) | "\($n) \(.key)"];'
+rl_check() { check "$1" "$rl_helpers $2" "${3:-$rl}"; }
+rl_check "changesets that waited release_warn_days with no version PR are a finding, those kogut could not read counted too" \
+  'rel("pkgs") | .mechanism == "changesets" and .status == "ok" and .judged and .count == 3 and .unread == 1 and .skipped == 0
+     and .oldest_at == "2026-12-08T11:35:02Z" and .warn_days == 7 and .version_prs == [] and .waiting and .flagged'
+rl_check "each package is listed once, at its highest bump" \
+  'rel("pkgs").packages == [{package: "@example/reporter", bump: "minor"}, {package: "@example/sdk", bump: "patch"}]'
+rl_check "an empty changeset releases nothing, so it neither counts nor dates the wait" \
+  'rel("pkgs") | .judged and .count == 0 and .oldest_at == null and (.waiting | not) and (.flagged | not)' \
+  "$(rl_with '.repos[0].release.changesets.files |= map(select(.releases == []))')"
+rl_check "changesets come first in a repository that also publishes releases" 'rel("pkgs") | .mechanism == "changesets" and has("tag") == false'
+rl_check "a changeset is a finding release_warn_days after its last commit, and not a second before" \
+  '[.[] | rel("pkgs").flagged] == [false, true]' \
+  "$(for t in 2026-12-15T11:35:01Z 2026-12-15T11:35:02Z; do rl_signals "$t" <"$rl_fixture"; done | jq -cs .)"
+rl_check "so is a change since the latest release" \
+  '[.[] | rel("app").flagged] == [false, true]' \
+  "$(for t in 2026-12-12T09:59:59Z 2026-12-12T10:00:00Z; do rl_signals "$t" <"$rl_fixture"; done | jq -cs .)"
+rl_check "without the setting the wait is 7 days, and the setting moves it" \
+  '[.[] | [rel("pkgs"), rel("app") | .flagged]] == [[false, true], [true, true], [false, true], [true, true]]' \
+  "$({ rl_with 'del(.policy.release_warn_days)' 2026-12-15T11:35:01Z
+       rl_with 'del(.policy.release_warn_days)' 2026-12-15T11:35:02Z
+       rl_with '.policy.release_warn_days = 3' 2026-12-11T11:35:01Z
+       rl_with '.policy.release_warn_days = 3' 2026-12-11T11:35:02Z; } | jq -cs .)"
+rl_check "an open version PR holds the finding: changesets' own title or branch, or the owner's title" \
+  'length == 3 and all(.[]; (rel("pkgs") | (.flagged | not) and .waiting and (.version_prs | length) == 1)
+     and release_keys == ["app release:unreleased"])' \
+  "$(for pr in 'pr(601; "Version Packages"; "changeset-release/main"; "app/github-actions"; false)' \
+    'pr(602; "chore: version packages"; "release/2026-12-15"; "example"; false)' \
+    'pr(603; "ci: build"; "changeset-release/main"; "example"; true)'; do
+    rl_with "$rl_pr open_pr(\"pkgs\"; $pr)"; done | jq -cs .)"
+rl_check "a title that only looks like one holds nothing" \
+  'rel("pkgs") | .flagged and .version_prs == []' \
+  "$(rl_with "$rl_pr open_pr(\"pkgs\"; pr(604; \"docs: version packages\"; \"docs/x\"; \"example\"; false))
+    | open_pr(\"pkgs\"; pr(605; \"chore: version packages and more\"; \"x\"; \"example\"; false))")"
+rl_check "a release PR in the owner's convention holds the finding for a release, a draft too" \
+  'rel("app") | (.flagged | not) and .waiting and .version_prs == [{number: 606, url: "https://github.com/example/pkgs/pull/606",
+     draft: true, kogut: false, created_at: "2026-12-15T09:00:00Z"}]' \
+  "$(rl_with "$rl_pr open_pr(\"app\"; pr(606; \"chore(release): the changelog for v1.3.0\"; \"chore/release-v1.3.0\"; \"example\"; true))")"
+rl_check "features, fixes and breaking changes since the latest release are a finding; docs, chores and an untyped commit do not count" \
+  'rel("app") | .mechanism == "release" and .judged and .tag == "v1.2.0" and .compare == "ahead" and .commits_since == 6
+     and (.partial | not) and .count == 3 and .by_type == {feat: 1, fix: 1, refactor: 1} and .breaking == 1
+     and .oldest_at == "2026-12-05T10:00:00Z" and .flagged'
+rl_check "docs, CI, tests, builds and chores since a release ask for none, however old" \
+  'rel("quiet") | .judged and .count == 0 and (.waiting | not) and (.flagged | not)'
+rl_check "a repository that never released has nothing to judge" 'rel("never") | .mechanism == null and .judged and (.flagged | not)'
+rl_check "a tag the default branch moved away from is not judged" \
+  'rel("forked") | .compare == "diverged" and (.judged | not) and (.waiting | not) and (.flagged | not)'
+rl_check "past the 100 commits read, nothing to release among them is not judged, and something still flags" \
+  '[.[] | rel("app") | [.partial, .judged, .flagged]] == [[true, false, false], [true, true, true]]' \
+  "$({ rl_with '.repos[1].release.latest |= (.ahead = 150 | .commits |= map(select(.type | IN("docs", "chore", "other"))))'
+       rl_with '.repos[1].release.latest.ahead = 150'; } | jq -cs .)"
+rl_check "a read that failed, or a snapshot from before releases were read, judges nothing" \
+  'length == 2 and all(.[]; (rel("pkgs") | .status == "unavailable" and .mechanism == null and (.judged | not) and (.flagged | not))
+     and r("pkgs").findings == [])' \
+  "$({ rl_with '.repos[0].release = {status: "unavailable", changesets: null, latest: null}'; rl_with '.repos[0] |= del(.release)'; } | jq -cs .)"
+rl_check "changesets that could not be read judge nothing" \
+  'rel("pkgs") | .status == "unavailable" and .mechanism == "changesets" and .count == 0 and (.judged | not) and (.flagged | not)' \
+  "$(rl_with '.repos[0].release.changesets = {status: "unavailable", files: [], skipped: 1}')"
+rl_check "changesets past what one run reads are counted and not judged in full, and the oldest read still flags" \
+  'rel("pkgs") | .count == 5 and .skipped == 2 and (.judged | not) and .flagged' "$(rl_with '.repos[0].release.changesets.skipped = 2')"
+rl_check "each is one finding with a stable key, whose facts are numbers, dates, a tag and package names" \
+  'release_keys == ["pkgs release:pending", "app release:unreleased"]
+   and (r("pkgs").findings[] | select(.key == "release:pending") | .auto and .slug == "release-pending"
+     and .title == "Release: 3 changesets wait for a version PR"
+     and .facts == {count: 3, oldest_at: "2026-12-08T11:35:02Z",
+       packages: [{package: "@example/reporter", bump: "minor"}, {package: "@example/sdk", bump: "patch"}], unread: 1, warn_days: 7})
+   and (r("app").findings[] | select(.key == "release:unreleased") | .auto and .slug == "release-unreleased"
+     and .title == "Release: 3 changes merged since v1.2.0 are not released"
+     and .facts == {tag: "v1.2.0", published_at: "2026-11-30T09:00:00Z", url: "https://github.com/example/app/releases/tag/v1.2.0",
+       commits_since: 6, partial: false, count: 3, by_type: {feat: 1, fix: 1, refactor: 1}, breaking: 1,
+       oldest_at: "2026-12-05T10:00:00Z", warn_days: 7})'
+rl_check "one changeset or one change reads as one" \
+  '[r("pkgs", "app").findings[].title] == ["Release: 1 changeset waits for a version PR", "Release: 1 change merged since v1.2.0 is not released"]' \
+  "$(rl_with '.repos[0].release.changesets.files |= .[1:2] | .repos[1].release.latest.commits |= map(select(.type == "fix"))')"
+
+# issues.jq on one repository of a digest, with the given open issues.
+rl_plan() {
+  jq -c -n -L scripts --argjson d "$(jq -c --arg n "$2" '.repos[] | select(.name == $n)' <<<"$1")" --argjson issues "${3:-[]}" \
+    'include "issues"; plan($d; $issues; {}; "2026-12-16"; "https://example.com/kogut")'
+}
+rl_issues='[{"number": 7, "title": "Release: 3 changesets wait for a version PR", "url": "u7", "key": "release:pending", "body": "old"}]'
+rl_app_issues='[{"number": 8, "title": "Release: 3 changes merged since v1.2.0 are not released", "url": "u8", "key": "release:unreleased", "body": "old"}]'
+check "the issue's facts give the changesets, their packages, and that merging the version PR is the owner's" \
+  '.[] | select(.key == "release:pending") | .action == "open" and (.body
+     | contains("- Changesets waiting for a version PR: 3, the oldest since 2026-12-08\n- Packages: `@example/reporter` minor, `@example/sdk` patch\n- Changesets whose frontmatter kogut could not read: 1\n- Nothing reaches npm until a version PR")
+       and contains("kogut may prepare it through `/kogut fix <repo>`, and only the owner merges it."))' "$(rl_plan "$rl" pkgs)"
+check "a release's facts give its tag, the commits since and the ones a release carries" \
+  '.[] | select(.key == "release:unreleased") | .action == "open" and (.body
+     | contains("- Latest release: [v1.2.0](https://github.com/example/app/releases/tag/v1.2.0), published on 2026-11-30\n- Commits on the default branch since: 6\n- Of those, the ones a release carries (`feat`, `fix`, `perf` or breaking): 3 (1 feat, 1 fix, 1 refactor, 1 breaking), the oldest merged on 2026-12-05\n- A release is the owner")
+       and contains("only the owner tags and publishes it."))' "$(rl_plan "$rl" app)"
+check "the issue stays open while a version PR is open and the changesets still wait" \
+  '. == [{action: "keep", number: 7, title: "Release: 3 changesets wait for a version PR", url: "u7"}]' \
+  "$(rl_plan "$(rl_with "$rl_pr open_pr(\"pkgs\"; pr(602; \"chore: version packages\"; \"x\"; \"example\"; false))")" pkgs "$rl_issues")"
+check "and while the changesets could not be read" \
+  '[.[].action] == ["keep"]' "$(rl_plan "$(rl_with '.repos[0].release = {status: "unavailable", changesets: null, latest: null}')" pkgs "$rl_issues")"
+check "it closes once the changesets are released, and says so" \
+  '. == [{action: "close", number: 7, title: "Release: 3 changesets wait for a version PR", url: "u7",
+     comment: "On 2026-12-16 kogut no longer reports this: the changesets that waited for a version PR are released. Closing."}]' \
+  "$(rl_plan "$(rl_with '.repos[0].release.changesets.files = []')" pkgs "$rl_issues")"
+check "a release's issue closes once a release carries its changes, and stays open while the tag cannot be compared" \
+  '[.[] | .[] | [.action, .comment]] == [["close", "On 2026-12-16 kogut no longer reports this: the changes that waited for a release are released. Closing."], ["keep", null]]' \
+  "$(jq -cs . <<<"$(rl_plan "$(rl_with '.repos[1].release.latest |= (.ahead = 0 | .commits = [] | .compare = "identical")')" app "$rl_app_issues")
+    $(rl_plan "$(rl_with '.repos[1].release.latest.compare = "diverged"')" app "$rl_app_issues")")"
+
+rl_digest() { jq -c -f scripts/digest.jq <<<"$1"; }
+# kogut's own version PR, with what kogut_pr reads. Set outside "$(...)", which
+# bash 3.2 brace-expands.
+rl_kogut_pr='pr(601; "chore: version packages"; "kogut/version-packages"; "app/kogut-agent"; false)
+  + {headRefOid: "1111111111111111111111111111111111111111", commits: [], reviews: [], comments: [],
+     new_releases: {lockfiles: [], count: 0, youngest: null, recent: [], unread: []}}'
+check "the digest is yellow and names the changesets with their packages, and the changes since a release with a link to them" \
+  '(.[] | select(.name == "pkgs") | .status == "yellow" and (.text | contains("**Release:** 3 changesets wait for a version PR, the oldest since 2026-12-08: `@example/reporter` minor, `@example/sdk` patch.")))
+   and (.[] | select(.name == "app") | .status == "yellow" and (.text | contains("**Release:** 3 changes merged since [v1.2.0](https://github.com/example/app/compare/v1.2.0...main) are not released (1 feat, 1 fix, 1 refactor, 1 breaking), the oldest since 2026-12-05.")))
+   and all(.[] | select(.name | IN("quiet", "never", "forked")); .status == "green" and (.text | contains("Release") | not))' \
+  "$(rl_digest "$rl")"
+check "a release PR of the owner's own waits for them, while a draft or one of kogut's own is not listed there" \
+  '.[0] | .status == "yellow" and (.text | contains("**Release PRs waiting for you:** [#602](https://github.com/example/pkgs/pull/602)")
+     and (contains("#601") or contains("#603") or contains("**Release:**") | not))' \
+  "$(rl_digest "$(rl_with "$rl_pr open_pr(\"pkgs\"; pr(602; \"chore: version packages\"; \"x\"; \"example\"; false))
+    | open_pr(\"pkgs\"; pr(603; \"Version Packages\"; \"changeset-release/main\"; \"example\"; true))
+    | open_pr(\"pkgs\"; $rl_kogut_pr)")")"
+check "a release that could not be read is said in the digest, and changes nothing" \
+  '.[0] | .status == "green" and (.text | contains("**Release:** could not be read.") and contains("Nothing needs you."))' \
+  "$(rl_digest "$(rl_with '.repos[0].release = {status: "unavailable", changesets: null, latest: null}')")"
+check "the summary lists both under what waits for you, with links, and the owner's release PR beside them" \
+  '.status == "yellow" and (.text | contains("**Waits for you**\n- pkgs [3 changesets](https://github.com/example/pkgs/tree/main/.changeset): waiting for a version PR since 2026-12-08\n- app [3 changes since v1.2.0](https://github.com/example/app/compare/v1.2.0...main): not released, the oldest since 2026-12-05\n"))
+   and (.text | contains("- quiet [#606](https://github.com/example/pkgs/pull/606): a release PR, for you to review and merge"))' \
+  "$(rl="$(rl_with "$rl_pr open_pr(\"quiet\"; pr(606; \"chore(release): v2.1.0\"; \"x\"; \"example\"; false))")"
+    jq -c --argjson reports "$(rl_digest "$rl")" -f scripts/summary.jq <<<"$rl")"
+
+# collect.sh through the fake gh above: one call lists .changeset/ and the
+# latest release, a second reads the changesets chosen.
+check "collect.sh lists .changeset/ and the latest release in one call, and reads only the changesets it may in a second" \
+  "$nc_calls"' (calls("latestRelease") | length) == 1 and (calls("history(path:") | length == 1 and (.[0]
+     | contains("-f f0=main:.changeset/brave-owls-wait.md -f p0=.changeset/brave-owls-wait.md -f f1=main:.changeset/quiet-lions-sing.md -f p1=.changeset/quiet-lions-sing.md -f query=")
+       and (contains("odd") or contains("huge") or contains("README") or contains("notes") or contains("config.json") | not)))' "$ra_owner"
+check "it keeps each changeset's date and packages, each commit's date and type, and no other text, file names included" \
+  '(.state.repos[0].release == {status: "ok",
+     changesets: {status: "ok", skipped: 2, files: [
+       {added_at: "2026-11-08T11:35:18Z", releases: [{package: "@example/reporter", bump: "minor"}, {package: "@example/sdk", bump: "patch"}]},
+       {added_at: "2026-11-05T11:35:02Z", releases: null}]},
+     latest: {tag: "v1.4.0", published_at: "2026-11-01T09:00:00Z", url: "https://github.com/example/flakemetry/releases/tag/v1.4.0",
+       compare: "ahead", ahead: 4, commits: [{at: "2026-11-02T09:00:00Z", type: "feat", breaking: false},
+         {at: "2026-11-03T09:00:00Z", type: "fix", breaking: true}, {at: "2026-11-04T09:00:00Z", type: "other", breaking: false},
+         {at: null, type: "other", breaking: false}]}})
+   and (.state | tojson | (contains("SENTINEL-HEADLINE") or contains("SENTINEL-CHANGESET") or contains("brave-owls") or contains("quiet-lions")) | not)' \
+  "$ra_owner"
+check "and the signals count what they could not read, and flag from the oldest they could" \
+  '.repos[0].release | .mechanism == "changesets" and .count == 4 and .unread == 1 and .skipped == 2
+     and .oldest_at == "2026-11-05T11:35:02Z" and (.judged | not) and .flagged' \
+  "$(jq '.state' <<<"$ra_owner" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq)"
+check "with read_as app the release is read with the App's read token too" \
+  "$nc_calls"' (calls("latestRelease") + calls("history(path:")) | length == 2 and all(.[]; startswith("read-token "))' "$ra_app"
+check "a listing that fails leaves the release unavailable, and reads no changeset" \
+  "$nc_calls"' .state.repos[0].release == {status: "unavailable", changesets: null, latest: null} and calls("history(path:") == []' \
+  "$(nc_collect 'del(.responses.release_list)')"
+check "changesets that cannot be read leave them unavailable, and the release as read" \
+  '.state.repos[0].release | .changesets == {status: "unavailable", files: [], skipped: 2} and .latest.tag == "v1.4.0"' \
+  "$(nc_collect 'del(.responses.changeset_text)')"
+check "without .changeset/config.json, or with no changeset waiting, there is no second call" \
+  "$nc_calls"' .[0].state.repos[0].release.changesets == null and .[1].state.repos[0].release.changesets == {status: "ok", files: [], skipped: 0}
+     and all(.[]; calls("history(path:") == [])' \
+  "$({ nc_collect '.responses.release_list.data.repository.config = null'
+       nc_collect '.responses.release_list.data.repository.changesets.entries |= map(select(.name | IN("README.md", "config.json")))'; } | jq -cs .)"
+check "a repository that never released has no latest release, and a tag or link outside plain characters is not kept" \
+  '[.[].state.repos[0].release.latest] | .[0] == null and (.[1] | .tag == null and .url == null and .ahead == 4)' \
+  "$({ nc_collect '.responses.release_list.data.repository.latestRelease = null'
+       nc_collect '.responses.release_list.data.repository.latestRelease |= (.tagName = "v1 <b>SENTINEL</b>" | .url = "javascript:alert(1)")'; } | jq -cs .)"
+
 rm -rf "$ra_dir"
 
 echo

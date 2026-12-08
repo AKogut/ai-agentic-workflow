@@ -47,6 +47,21 @@ def facts:
     "- `.github/assets/social-preview.html` last changed on \(.facts.html_at[0:10])\n"
     + "- `.github/assets/social-preview.png` last changed on \(.facts.png_at[0:10])\n"
     + "- The image is rendered from the page, so it may show what the page no longer says."
+  elif .kind == "release-pending" then .facts as $f
+    | "- Changesets waiting for a version PR: \($f.count), the oldest since \($f.oldest_at[0:10])\n"
+    + (if $f.packages == [] then "" else
+        "- Packages: \($f.packages | map("`\(.package)` \(.bump)") | join(", "))\n" end)
+    + (if $f.unread > 0 then "- Changesets whose frontmatter kogut could not read: \($f.unread)\n" else "" end)
+    + "- Nothing reaches npm until a version PR (`changeset version` on a branch, titled `chore: version packages`) is merged, "
+    + "and merging it publishes these packages, so it is the owner's: kogut may prepare it through `/kogut fix <repo>`, and only the owner merges it."
+  elif .kind == "release-unreleased" then .facts as $f
+    | "- Latest release: \(if $f.url then "[\($f.tag // "untitled")](\($f.url))" else "`\($f.tag // "untitled")`" end)"
+    + (if $f.published_at then ", published on \($f.published_at[0:10])" else "" end) + "\n"
+    + "- Commits on the default branch since: \($f.commits_since)\(if $f.partial then ", of which kogut read the first 100" else "" end)\n"
+    + "- Of those, the ones a release carries (`feat`, `fix`, `perf` or breaking): \($f.count) ("
+    + ($f.by_type | to_entries | map("\(.value) \(.key)") | join(", "))
+    + (if $f.breaking > 0 then ", \($f.breaking) breaking" else "" end) + "), the oldest merged on \($f.oldest_at[0:10])\n"
+    + "- A release is the owner's: kogut may prepare its changelog or version PR through `/kogut fix <repo>`, and only the owner tags and publishes it."
   elif .kind == "secrets" then
     ([.facts.secrets[] | "- `\(.name)`: last set on \(.updated_at[0:10]), \(.age_days) days ago"] | join("\n"))
     + "\n- GitHub does not say when a secret expires, so this goes by age: from \(.facts.warn_days) days, a token is old enough that it may have expired."
@@ -81,6 +96,8 @@ def closing($today):
      elif $kind == "major" then "no open Dependabot PR takes `\($what)` to a new major."
      elif $kind == "runtime" then "the Node pin is no longer past its end of life or outside `engines`."
      elif $kind == "secrets" then "no secret is old enough that it may have expired."
+     elif .key == "release:pending" then "the changesets that waited for a version PR are released."
+     elif .key == "release:unreleased" then "the changes that waited for a release are released."
      else "the finding is gone." end)
   + " Closing.";
 
@@ -91,10 +108,12 @@ def closing($today):
 #   update  the issue would read differently: new facts, title or diagnosis
 #   keep    the issue already reads as it should
 #   skip    a major the model wrote nothing about
-#   close   an issue whose finding is gone. A runtime or docs finding kogut
-#           could not judge this run, or a secrets, alerts, startup or social
-#           preview finding when what it rests on could not be read in full, is
-#           not gone, so its issue is kept.
+#   close   an issue whose finding is gone. A runtime, docs or release finding
+#           kogut could not judge this run, or a secrets, alerts, startup or
+#           social preview finding when what it rests on could not be read in
+#           full, is not gone, so its issue is kept. Neither is a release
+#           finding whose work still waits while a version PR is open: the PR
+#           can still be closed unmerged.
 def plan($d; $issues; $texts; $today; $home):
   [ ($d.findings[] as $f
       | ([$issues[] | select(.key == $f.key)][0]) as $i
@@ -115,6 +134,10 @@ def plan($d; $issues; $texts; $today; $home):
           or ((.key | startswith("ci:startup:")) and ($d.ci_startup.status // "unavailable") != "ok")
           or (.key == "docs:node" and ($d.docs.judged | not))
           or (.key == "docs:social-preview" and ($d.social_preview.status // "unavailable") != "ok")
+          or ((.key | startswith("release:")) and (($d.release.judged // false) | not))
+          or (((.key == "release:pending" and $d.release.mechanism == "changesets")
+                or (.key == "release:unreleased" and $d.release.mechanism == "release"))
+              and $d.release.waiting and $d.release.version_prs != [])
         then {action: "keep", number, title, url}
         else {action: "close", number, title, url, comment: closing($today)} end)
   ];

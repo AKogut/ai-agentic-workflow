@@ -225,6 +225,94 @@ docs_read() {
   fi
 }
 
+# What waits on the default branch for a release, as $dir/release.json. One
+# GraphQL call says whether the repository versions with changesets
+# (.changeset/config.json), lists .changeset/, and reads the latest GitHub
+# release with the commits on the default branch since its tag, oldest first, at
+# most 100. Only when changesets wait does a second call read them, at most 50
+# files of up to 64 KB, each with the date of the last commit that touched it.
+# Repository text is untrusted, so changeset.jq reduces a changeset to the
+# packages and bumps its frontmatter names, a commit is kept as its date and its
+# Conventional Commit type from a fixed list, and a tag only when it is made of
+# plain characters. No other text reaches the snapshot, file names included. A
+# failed read leaves its part unavailable, never empty.
+release_read() {
+  local repo="$1" branch="$2" dir="$3" listing found chosen query fields history path texts files i=0
+  local args=()
+  echo '{"status": "unavailable", "changesets": null, "latest": null}' >"$dir/release.json"
+  [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] || return 0
+  # shellcheck disable=SC2016 # these are GraphQL variables
+  if ! listing="$(gh api graphql -f owner="$owner" -f name="$repo" -f head="$branch" \
+    -f config="$branch:.changeset/config.json" -f changesets="$branch:.changeset" -f query='
+    query($owner: String!, $name: String!, $head: String!, $config: String!, $changesets: String!) {
+      repository(owner: $owner, name: $name) {
+        config: object(expression: $config) { ... on Blob { byteSize } }
+        changesets: object(expression: $changesets) { ... on Tree { entries { name type object { ... on Blob { byteSize } } } } }
+        latestRelease {
+          tagName publishedAt url
+          tag { compare(headRef: $head) { status aheadBy commits(first: 100) { nodes { committedDate messageHeadline } } } }
+        }
+      }
+    }' 2>/dev/null)" || ! jq -e '.data.repository | type == "object"' <<<"$listing" >/dev/null 2>&1; then
+    return 0
+  fi
+  found="$(jq -c '.data.repository as $r
+    | def date: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") then . else null end;
+      def kind: (.messageHeadline // "" | capture("^(?<type>[a-z]+)(?:\\([^()]*\\))?(?<bang>!?):")) // null;
+    {status: "ok",
+     changesets: (if $r.config == null then null else
+       [($r.changesets.entries // [])[] | select(.type == "blob" and (.name | endswith(".md")) and .name != "README.md")
+         | {name, size: (.object.byteSize // 0)}] | sort_by(.name)
+       | reduce .[] as $f ({read: [], skipped: 0};
+           if ($f.name | test("^[A-Za-z0-9._-]+$") | not) or $f.size > 65536 or (.read | length) >= 50
+           then .skipped += 1 else .read += [$f.name] end) end),
+     latest: ($r.latestRelease | if . == null then null else {
+       tag: (.tagName | if type == "string" and test("^[A-Za-z0-9@._/+-]{1,100}$") then . else null end),
+       published_at: (.publishedAt | date),
+       url: (.url | if type == "string" and test("^https://github\\.com/[A-Za-z0-9._/@%+-]+$") then . else null end),
+       compare: (.tag.compare.status // null | if type == "string" and test("^[A-Z]+$") then ascii_downcase else null end),
+       ahead: (.tag.compare.aheadBy // null | if type == "number" then . else null end),
+       commits: [.tag.compare.commits.nodes[]? | kind as $k
+         | {at: (.committedDate | date),
+            type: (if $k != null and ($k.type | IN("feat", "fix", "perf", "revert", "docs", "style", "refactor",
+                     "test", "build", "ci", "chore")) then $k.type else "other" end),
+            breaking: ($k != null and $k.bang == "!")}]} end)}' <<<"$listing")" || return 0
+  chosen="$(jq -c '.changesets' <<<"$found")"
+  if [ "$chosen" = null ]; then
+    printf '%s\n' "$found" >"$dir/release.json"
+    return 0
+  fi
+  if [ "$(jq '.read | length' <<<"$chosen")" -eq 0 ]; then
+    jq -c '.changesets |= {status: "ok", files: [], skipped}' <<<"$found" >"$dir/release.json"
+    return 0
+  fi
+  # One variable and one alias per changeset for its text and its last commit,
+  # so no file name is written into the query.
+  # shellcheck disable=SC2016 # these are GraphQL variables
+  query='query($owner: String!, $name: String!, $head: String!'
+  fields=''
+  history=''
+  while IFS= read -r path; do
+    query="$query, \$f$i: String!, \$p$i: String!"
+    fields="$fields f$i: object(expression: \$f$i) { ... on Blob { text isTruncated } }"
+    history="$history h$i: history(path: \$p$i, first: 1) { nodes { committedDate } }"
+    args+=(-f "f$i=$branch:.changeset/$path" -f "p$i=.changeset/$path")
+    i=$((i + 1))
+  done < <(jq -r '.read[]' <<<"$chosen")
+  query="$query) { repository(owner: \$owner, name: \$name) {$fields head: object(expression: \$head) { ... on Commit {$history } } } }"
+  if texts="$(gh api graphql -f owner="$owner" -f name="$repo" -f head="$branch" "${args[@]}" -f query="$query" 2>/dev/null)" &&
+    jq -e '.data.repository | type == "object"' <<<"$texts" >/dev/null 2>&1 &&
+    files="$(jq -c --argjson chosen "$chosen" '.data.repository as $r
+        | [$chosen.read | keys[] | {
+            text: ($r["f\(.)"] | if . == null or .isTruncated then null else .text end),
+            at: ($r.head["h\(.)"].nodes[0].committedDate? // null)}]' <<<"$texts" |
+      jq -c -f "$KOGUT_ROOT/scripts/changeset.jq")"; then
+    jq -c --argjson files "$files" '.changesets |= {status: "ok", files: $files, skipped}' <<<"$found" >"$dir/release.json"
+  else
+    jq -c '.changesets |= {status: "unavailable", files: [], skipped}' <<<"$found" >"$dir/release.json"
+  fi
+}
+
 # Raw state of one repository, as JSON on stdout. It runs in a subshell of its
 # own, so a read token stays with its repository.
 collect_repo() {
@@ -558,6 +646,9 @@ collect_repo() {
   # the social preview's age next to its page.
   docs_read "$repo" "$branch" "$dir"
 
+  # What waits for a release, judged in signals.jq against the open PRs above.
+  release_read "$repo" "$branch" "$dir"
+
   local local_clone=false path
   path="$(kogut_repo_path "$repo")"
   [ -d "$path/.git" ] && local_clone=true
@@ -579,6 +670,7 @@ collect_repo() {
     --slurpfile startup "$dir/startup.json" \
     --slurpfile docs "$dir/docs.json" \
     --slurpfile social_preview "$dir/social-preview.json" \
+    --slurpfile release "$dir/release.json" \
     --argjson last_commit "$last_commit" \
     --argjson dependabot_config "$dependabot_config" \
     --argjson required_unread "$required_unread" \
@@ -612,7 +704,8 @@ collect_repo() {
         read_error: $read_error
       },
       docs: $docs[0],
-      social_preview: $social_preview[0]
+      social_preview: $social_preview[0],
+      release: $release[0]
     }'
 }
 
