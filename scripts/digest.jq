@@ -11,7 +11,9 @@
 # disagrees with, a social preview older than its page, merged work left
 # unreleased past policy.release_warn_days, or a release PR the owner opened
 # and has not merged. A part that could not be read is said and changes
-# nothing. A hold, what auto-merge did today and a kogut PR waiting for the
+# nothing. That includes a kogut PR whose commits, reviews and comments could
+# not be read: it is neither kogut's work nor the owner's until a read
+# succeeds. A hold, what auto-merge did today and a kogut PR waiting for the
 # cooldown on what it locks are only said, and do not change the colour. PRs
 # and issues show as numbers, without their titles, docs as their paths and the
 # Node majors they state, and changesets as their packages and bumps, so no
@@ -65,6 +67,7 @@ def report($root):
     | [.kogut_prs[] | select(.needs | IN("review", "owner"))] as $for_owner
     | [.kogut_prs[] | select(.needs | IN("fix-ci", "answer", "refresh"))] as $for_kogut
     | [.kogut_prs[] | select(.needs == "cooldown")] as $kogut_waiting
+    | [.kogut_prs[] | select(.needs == "unread")] as $kogut_unread
     # kogut's own issues show as their alerts and majors; these are the owner's.
     | [.tasks[] | select((.auto | not) and .needs == "start")] as $tasks
     | [.tasks[] | select((.auto | not) and .needs == "owner")] as $answered
@@ -95,6 +98,7 @@ def report($root):
         list("Stuck"; $stuck | map("\(link): \(.blockers | join("; "))")),
         line("kogut PRs waiting for you"; $for_owner | links),
         line("kogut PRs with work for kogut"; $for_kogut | links),
+        line("kogut PRs not read"; $kogut_unread | links),
         line("Tasks waiting for kogut"; $tasks | links),
         line("Tasks waiting for you"; $answered | links),
         line("Feature plans waiting for you"; $plans | links),
@@ -140,7 +144,7 @@ def report($root):
                 else "*Daily digest: the merges below are all kogut changed.*" end]
           + (if ($lines | map(select(
                  (startswith("**On hold") or startswith("**Auto-merged") or startswith("**In cooldown")
-                   or startswith("**kogut PRs in cooldown")
+                   or startswith("**kogut PRs in cooldown") or startswith("**kogut PRs not read")
                    or startswith("**Merged branches") or startswith("**Secrets:")
                    or startswith("**Startup failures:") or . == "**Docs:** could not be read."
                    or . == "**Release:** could not be read."
