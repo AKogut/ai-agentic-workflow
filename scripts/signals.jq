@@ -83,6 +83,25 @@ def major_scopes:
   [(.bump // empty), .updates[] | select(.semver == "major") | .package
     | select(startswith("@")) | split("/")[0]] | unique;
 
+# The updates a PR carries: the one its title names, or the ones a group lists.
+# Any other "Updates" line in the body of a PR whose title names its update
+# comes from quoted release notes.
+def carried: if .bump then [.bump] else .updates end;
+
+# The family a package is released with: its npm scope, where a bare name and
+# its own scope are one family (vitest and @vitest/coverage-v8, which pins
+# vitest as an exact peer). @types/* has none, since DefinitelyTyped publishes
+# each package on its own and two of them can reach one version by chance. Only
+# a name npm would publish has one, and split_lockstep takes only a plain
+# version, so a blocker that names packages carries no other text into a report.
+def lockstep_family:
+  if startswith("@types/") then null
+  elif test("^@[a-z0-9][a-z0-9._~-]*/[a-z0-9][a-z0-9._~-]*$") then .[1:] | split("/")[0]
+  elif test("^[a-z0-9][a-z0-9._~-]*$") then .
+  else null end;
+
+def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else join("") end;
+
 def severity_rank: {critical: 4, high: 3, medium: 2, low: 1}[. // ""] // 0;
 
 # A version as a key that sorts like the version, four-part Ruby versions
@@ -182,8 +201,9 @@ def commit_metadata:
     end;
 
 # The merge gate. A PR is ready only when nothing below applies; the model may
-# hold a ready PR back, but never merges past a blocker. split_majors adds the
-# one blocker that needs the other PRs, and sets ready_to_merge.
+# hold a ready PR back, but never merges past a blocker. split_majors and
+# split_lockstep add the blockers that need the other PRs, and ready_to_merge
+# is set after them.
 # The cooldown guards against a hostile release, which is usually caught and
 # pulled within days. A PR that fixes an alert at cooldown_skip_severity or
 # worse skips it: there the known vulnerability is the greater risk. Without
@@ -252,21 +272,46 @@ def split_majors:
       | .belongs_with = $with
       | if $with == [] then . else
           .blockers += ["major split across PRs: take it together with \($with | map("#\(.)") | join(", "))"]
-        end
-      | .ready_to_merge = (.blockers | length == 0));
+        end);
+
+# One release of a family split across PRs, at any semver: Dependabot took
+# vitest to 5.1.2 in one group and @vitest/coverage-v8 to 5.1.2 in another
+# (flakemetry #588 and #590), so either PR alone locks a pair that does not
+# match. Two PRs are split when each takes members of one family to one
+# version, in one directory, and not the same members: a group with both
+# halves is whole, the same update twice is no split, and another version is
+# another release. A group across several directories names none, so it may
+# be the other half in any of them. A release split_majors already ties to
+# every one of those PRs gets no second blocker that says the same.
+def split_lockstep:
+  ([.[] | . as $pr | carried[]
+     | (.package | lockstep_family) as $f
+     | select($f != null and (.to | test("^[0-9][0-9A-Za-z.+-]*$")))
+     | {number: $pr.number, directory: $pr.directory, family: $f, to, package}]
+   | group_by([.number, .family, .to])
+   | map(.[0] + {packages: (map(.package) | unique)} | del(.package))) as $sets
+  | map(. as $pr
+      | [$sets[] | select(.number == $pr.number) | . as $x
+          | [$sets[] | select(.number != $x.number and .family == $x.family and .to == $x.to
+              and .packages != $x.packages
+              and (.directory == $x.directory or .directory == null or $x.directory == null))] as $o
+          | select(any($o[]; .number | IN(($pr.belongs_with // [])[]) | not))
+          | {to: $x.to, packages: ([$x.packages[], $o[].packages[]] | unique), with: ($o | map(.number) | unique)}] as $splits
+      | .moves_with = ([$splits[].with[]] | unique)
+      | .blockers += [$splits[]
+          | "lockstep update split across PRs (\(.packages | and_list) to \(.to)): take it together with \(.with | map("#\(.)") | join(", "))"]);
 
 # The same update in several repositories: one package taken to one version by
 # Dependabot PRs in more than one of them. Its release notes are the same
 # everywhere, so the model reads and judges them once, and each repository's
 # merge is still a call of its own. It is a reporting aid and never a reason to
-# merge: every PR keeps the gate's verdict on it alone. A PR whose title names
-# its update carries that one only, since any other "Updates" line in its body
-# comes from quoted release notes; a group carries the updates its body lists.
-# `from` and `semver` are this update's in the PR, and `pr_semver` is the PR's
-# riskiest change, which decides --major. The input is the digest's repositories.
+# merge: every PR keeps the gate's verdict on it alone. Each PR counts the
+# updates it carries. `from` and `semver` are this update's in the PR, and
+# `pr_semver` is the PR's riskiest change, which decides --major. The input is
+# the digest's repositories.
 def shared_updates:
   [.[] | select(.error == null) | .name as $repo | .dependabot_prs[] | . as $pr
-    | (if .bump then [.bump] else .updates end)[]
+    | carried[]
     | {package, to,
        pr: (($pr | {repo: $repo, number, title, url, directory}) + {from, semver}
          + ($pr | {pr_semver: .semver, ready_to_merge, blockers, in_cooldown, cooldown_ends}))}]
@@ -865,7 +910,8 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     | (.repo.last_commit_at // .repo.pushed_at | days_since) as $idle
     | ([.prs[] | select(.author.login == "app/dependabot")
         | dependabot_pr($required; $r.alerts.items // []; $p)
-          + dependabot_command($owner; $r.repo.last_commit_at)] | split_majors) as $dependabot
+          + dependabot_command($owner; $r.repo.last_commit_at)]
+        | split_majors | split_lockstep | map(.ready_to_merge = (.blockers == []))) as $dependabot
     | {
         name,
         url: .repo.html_url,

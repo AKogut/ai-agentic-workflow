@@ -93,7 +93,7 @@ flowchart LR
 ```
 
 1. **Collect.** [`collect.sh`](scripts/collect.sh) reads every watched repository with `gh` in about 25 seconds, without a model: open PRs and their checks, each workflow's run history, required checks, Dependabot alerts, the age of Actions secrets and the Node pin.
-2. **Decide.** [`signals.jq`](scripts/signals.jq) reduces that state to signals, and the merge gate lives there. A Dependabot PR is ready only when every required check has passed, it is mergeable, it is not behind its base and it is past a three-day cooldown. A fix for a critical or high alert skips the cooldown.
+2. **Decide.** [`signals.jq`](scripts/signals.jq) reduces that state to signals, and the merge gate lives there. A Dependabot PR is ready only when every required check has passed, it is mergeable, it is not behind its base, it is past a three-day cooldown and no other Dependabot PR carries part of the same release (`vitest` in one, `@vitest/coverage-v8` in another). A fix for a critical or high alert skips the cooldown.
 3. **Judge.** The model works only where judgement is needed. For a major bump it reads the release notes and searches the code for what changed. For a red workflow it reads the failure, classifies the cause as external, regression, dependency, infra or flaky, and proposes the smallest fix. Agents do this reading in parallel, one per red workflow and one per upgrade.
 4. **Act.** Every write goes through a script that checks the rules again. [`merge-dependabot.sh`](scripts/merge-dependabot.sh) merges only what the gate calls ready, pinned to the commit it judged and never with `--admin`. [`run-workflow.sh`](scripts/run-workflow.sh) retries, restarts or re-enables a workflow where the rules say so, and retries the failed run of a red Dependabot PR once per head. A permission hook approves each call and refuses a short critical list.
 5. **Remember.** [`issues.sh`](scripts/issues.sh) keeps one GitHub issue per finding, under a stable key. A run updates the issue instead of opening a duplicate, and closes it once the finding is gone, so the issue list is kogut's memory between runs.
@@ -408,6 +408,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Retrying a red Dependabot PR:** the failed run of a red Dependabot PR is retried once per head, when the failure does not come from the update
 - [x] **Retrying its own red PR:** the same single retry for a kogut PR whose failure the change did not cause, where a commit would fix nothing
 - [x] **A guard on every call:** a hook that keeps secrets, tokens and other hosts out of the model's reach in every session, App tokens narrowed to each action, and every action in the portfolio's CI pinned to a commit
+- [x] **One release, one merge:** a package family taken to one version across two Dependabot PRs holds both, so neither lands a mismatched pair
 
 </details>
 
