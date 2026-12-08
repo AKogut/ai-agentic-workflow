@@ -119,6 +119,56 @@
           "f2": { "text": "SENTINEL-SETUP Building needs Node 22.18 or later.\n", "isBinary": false, "isTruncated": false }
         }
       }
+    },
+    "release_list": {
+      "data": {
+        "repository": {
+          "config": { "byteSize": 300 },
+          "changesets": {
+            "entries": [
+              { "name": "README.md", "type": "blob", "object": { "byteSize": 500 } },
+              { "name": "config.json", "type": "blob", "object": { "byteSize": 300 } },
+              { "name": "quiet-lions-sing.md", "type": "blob", "object": { "byteSize": 120 } },
+              { "name": "brave-owls-wait.md", "type": "blob", "object": { "byteSize": 90 } },
+              { "name": "odd name.md", "type": "blob", "object": { "byteSize": 10 } },
+              { "name": "huge-file.md", "type": "blob", "object": { "byteSize": 70000 } },
+              { "name": "notes.txt", "type": "blob", "object": { "byteSize": 10 } },
+              { "name": "nested", "type": "tree", "object": {} }
+            ]
+          },
+          "latestRelease": {
+            "tagName": "v1.4.0",
+            "publishedAt": "2026-11-01T09:00:00Z",
+            "url": "https://github.com/example/flakemetry/releases/tag/v1.4.0",
+            "tag": {
+              "compare": {
+                "status": "AHEAD",
+                "aheadBy": 4,
+                "commits": {
+                  "nodes": [
+                    { "committedDate": "2026-11-02T09:00:00Z", "messageHeadline": "feat(reporter): SENTINEL-HEADLINE a new option (#10)" },
+                    { "committedDate": "2026-11-03T09:00:00Z", "messageHeadline": "fix!: SENTINEL-HEADLINE drop the old flag (#11)" },
+                    { "committedDate": "2026-11-04T09:00:00Z", "messageHeadline": "SENTINEL-HEADLINE with no type at all" },
+                    { "committedDate": "not a date", "messageHeadline": "wip(scope): SENTINEL-HEADLINE an unknown type" }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "changeset_text": {
+      "data": {
+        "repository": {
+          "f0": { "text": "---\n'@example/reporter': minor\n'@example/sdk': patch\n---\n\nSENTINEL-CHANGESET a summary npm users read\n", "isTruncated": false },
+          "f1": { "text": "---\n'@example/reporter': patch\nsummary: SENTINEL-CHANGESET a line that is no bump\n---\n\nSENTINEL-CHANGESET\n", "isTruncated": false },
+          "head": {
+            "h0": { "nodes": [{ "committedDate": "2026-11-08T11:35:18Z" }] },
+            "h1": { "nodes": [{ "committedDate": "2026-11-05T11:35:02Z" }] }
+          }
+        }
+      }
     }
   }
 }

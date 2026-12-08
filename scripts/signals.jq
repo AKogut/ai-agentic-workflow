@@ -859,6 +859,90 @@ def social_preview_signal:
         and ($s.html_at | type) == "string" and ($s.png_at | type) == "string" and $s.html_at > $s.png_at)
     };
 
+# A PR that cuts a release: a changesets version PR, by the title changesets
+# gives it ("Version Packages") or the owner gives it ("chore: version
+# packages"), or by the branch changesets/action pushes, and a release PR in the
+# owner's own convention, "chore(release): the changelog for v0.5.0".
+def version_pr:
+  (.title // "" | ascii_downcase | sub("^\\s+"; "") | sub("\\s+$"; "")) as $t
+  | $t == "chore: version packages" or $t == "version packages"
+    or ($t | test("^chore\\(release\\)!?:"))
+    or ((.headRefName // "") | startswith("changeset-release/"));
+
+# A commit a release would bring its users: a feature, a fix or a performance
+# change, or anything marked breaking with "!". Docs, tests, CI, builds and
+# chores, Dependabot's updates among them, ride along with the next release
+# and never ask for one.
+def releasable: (.type | IN("feat", "fix", "perf")) or .breaking == true;
+
+# Merged work that waits for a release. flakemetry merged a reporter fix (#599)
+# and READMEs for two packages (#600) on 8 Dec 2026, each with a changeset, and
+# nothing reaches npm until someone cuts a version PR by hand: a consumer kept
+# @flakemetry/playwright-reporter 0.3.0 while the fix it needed sat unreleased.
+# A repository with .changeset/config.json versions with changesets: its
+# pending changesets (`count`, the ones kogut could not read included) wait,
+# and the finding is the oldest left `warn_days` (policy.release_warn_days)
+# with no version PR open. An empty changeset releases nothing and does not
+# count. Any other repository that publishes GitHub releases waits on what
+# merged since the latest one's tag, counting only `releasable` commits, since
+# a stretch of docs, CI and dependency chores does not warrant a release; the
+# same age and an open release PR decide. A repository that never released has
+# nothing to judge, and neither has a tag the default branch has moved away
+# from (`diverged`), whose commits since are not the ones a release would add.
+# `judged` is false when the read failed or did not reach every changeset or
+# commit, and then an open issue stays open; so does one whose work still
+# waits while a version PR is open, since the PR can still be closed unmerged.
+def release_signal($r; $p; $app):
+  ($r.release // {status: "unavailable", changesets: null, latest: null}) as $s
+  # A snapshot from before the setting existed still gets the default.
+  | ($p.release_warn_days // 7) as $warn
+  | [$r.prs[] | select(version_pr)
+      | {number, url, draft: (.isDraft == true), kogut: (.author.login == "app/\($app)"), created_at: .createdAt}] as $prs
+  | (if $s.status != "ok" then null
+     elif $s.changesets != null then "changesets"
+     elif $s.latest != null then "release"
+     else null end) as $mechanism
+  | {status: (if $mechanism == "changesets" and $s.changesets.status != "ok" then "unavailable" else $s.status end),
+     mechanism: $mechanism, warn_days: $warn, version_prs: $prs}
+  + if $mechanism == "changesets" then
+      $s.changesets as $c
+      | [$c.files[]? | select(.releases != [])] as $pending
+      | ($c.skipped // 0) as $skipped
+      | (if $c.status == "ok" then ($pending | length) + $skipped else 0 end) as $count
+      | ([$pending[].added_at | select(type == "string")] | min) as $oldest
+      | {
+          judged: ($c.status == "ok" and $skipped == 0),
+          count: $count,
+          unread: ([$pending[] | select(.releases == null)] | length),
+          skipped: $skipped,
+          oldest_at: $oldest,
+          packages: ([$pending[] | .releases // [] | .[]] | group_by(.package) | map(max_by(.bump | semver_rank))),
+          waiting: ($count > 0),
+          flagged: ($c.status == "ok" and $oldest != null and ($oldest | days_since) >= $warn and $prs == [])
+        }
+    elif $mechanism == "release" then
+      $s.latest as $l
+      | ($l.commits // []) as $read
+      | [$read[] | select(releasable)] as $changes
+      | (($l.ahead // 0) > ($read | length)) as $partial
+      | ([$changes[].at | select(type == "string")] | min) as $oldest
+      | {
+          judged: (($l.compare | IN("ahead", "identical", "behind")) and (($partial | not) or $changes != [])),
+          tag: $l.tag,
+          published_at: $l.published_at,
+          url: $l.url,
+          compare: $l.compare,
+          commits_since: ($l.ahead // 0),
+          partial: $partial,
+          count: ($changes | length),
+          by_type: ($changes | group_by(.type) | map({key: .[0].type, value: length}) | from_entries),
+          breaking: ([$changes[] | select(.breaking)] | length),
+          oldest_at: $oldest,
+          waiting: ($l.compare == "ahead" and $changes != []),
+          flagged: ($l.compare == "ahead" and $oldest != null and ($oldest | days_since) >= $warn and $prs == [])
+        }
+    else {judged: ($s.status == "ok"), waiting: false, flagged: false} end;
+
 # What kogut tracks as issues, one per finding. The key stays the same from one
 # run to the next, so a finding's issue is updated instead of opened again, and
 # closed once the finding is gone. An `auto` finding gets its issue without the
@@ -913,6 +997,14 @@ def findings:
         | {key: "docs:social-preview", kind: "docs-social-preview", auto: true,
            title: "Docs: the social preview is older than the page it is rendered from",
            facts: {html_at, png_at}}),
+      ($r.release | select(.flagged and .mechanism == "changesets")
+        | {key: "release:pending", kind: "release-pending", auto: true,
+           title: "Release: \(.count) changeset\(if .count == 1 then " waits" else "s wait" end) for a version PR",
+           facts: {count, oldest_at, packages, unread, warn_days}}),
+      ($r.release | select(.flagged and .mechanism == "release")
+        | {key: "release:unreleased", kind: "release-unreleased", auto: true,
+           title: "Release: \(.count) change\(if .count == 1 then "" else "s" end) merged since \(.tag // "the latest release") \(if .count == 1 then "is" else "are" end) not released",
+           facts: {tag, published_at, url, commits_since, partial, count, by_type, breaking, oldest_at, warn_days}}),
       ([$r.secrets.items[] | select(.stale)] as $stale
         | if $stale == [] then empty else
             {key: "secrets:age", kind: "secrets", auto: true,
@@ -1063,6 +1155,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         runtime: $runtime,
         docs: docs_signal($runtime),
         social_preview: social_preview_signal,
+        release: release_signal($r; $p; $app),
         secrets: secrets_signal($p),
         hygiene: {
           required_checks: $required,

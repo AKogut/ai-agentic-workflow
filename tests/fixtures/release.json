@@ -1,0 +1,505 @@
+{
+  "generated_at": "2026-12-16T12:00:00Z",
+  "owner": "example",
+  "app": "kogut-agent",
+  "policy": {
+    "cooldown_days": 3,
+    "cooldown_skip_severity": "high",
+    "stale_pr_days": 7,
+    "inactivity_warn_days": 45,
+    "run_window": 30,
+    "followup_limit": 3,
+    "release_warn_days": 7
+  },
+  "node_schedule": {
+    "v0.12": {
+      "start": "2015-02-06",
+      "maintenance": "2016-04-01",
+      "end": "2016-12-31"
+    },
+    "v20": {
+      "start": "2023-04-18",
+      "lts": "2023-10-24",
+      "maintenance": "2024-10-22",
+      "end": "2026-04-30",
+      "codename": "Iron"
+    },
+    "v22": {
+      "start": "2024-04-24",
+      "lts": "2024-10-29",
+      "maintenance": "2025-10-21",
+      "end": "2027-04-30",
+      "codename": "Jod"
+    },
+    "v24": {
+      "start": "2025-05-06",
+      "lts": "2025-10-28",
+      "maintenance": "2026-10-20",
+      "end": "2028-04-30",
+      "codename": "Krypton"
+    },
+    "v25": {
+      "start": "2025-10-15",
+      "maintenance": "2026-04-01",
+      "end": "2026-06-01"
+    },
+    "v26": {
+      "start": "2026-05-05",
+      "lts": "2026-10-28",
+      "maintenance": "2027-10-20",
+      "end": "2029-04-30",
+      "codename": "Lithium"
+    },
+    "v27": {
+      "alpha": "2026-10-28",
+      "start": "2027-04-22",
+      "lts": "2027-10-20",
+      "end": "2030-04-30",
+      "codename": ""
+    }
+  },
+  "repos": [
+    {
+      "name": "pkgs",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://github.com/example/pkgs",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [],
+      "runs": {},
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "startup": {
+        "status": "ok",
+        "runs": {}
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      },
+      "runtime": {
+        "file": null,
+        "pin": null,
+        "engines": null,
+        "read_error": false
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "release": {
+        "status": "ok",
+        "changesets": {
+          "status": "ok",
+          "skipped": 0,
+          "files": [
+            {
+              "added_at": "2026-12-01T00:00:00Z",
+              "releases": []
+            },
+            {
+              "added_at": "2026-12-08T11:35:02Z",
+              "releases": [
+                {
+                  "package": "@example/reporter",
+                  "bump": "patch"
+                }
+              ]
+            },
+            {
+              "added_at": "2026-12-10T10:00:00Z",
+              "releases": [
+                {
+                  "package": "@example/reporter",
+                  "bump": "minor"
+                },
+                {
+                  "package": "@example/sdk",
+                  "bump": "patch"
+                }
+              ]
+            },
+            {
+              "added_at": "2026-12-12T00:00:00Z",
+              "releases": null
+            }
+          ]
+        },
+        "latest": {
+          "tag": "v2026.12.01",
+          "published_at": "2026-12-01T00:00:00Z",
+          "url": "https://github.com/example/pkgs/releases/tag/v2026.12.01",
+          "compare": "ahead",
+          "ahead": 1,
+          "commits": [
+            {
+              "at": "2026-12-02T00:00:00Z",
+              "type": "fix",
+              "breaking": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "app",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://github.com/example/app",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [],
+      "runs": {},
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "startup": {
+        "status": "ok",
+        "runs": {}
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      },
+      "runtime": {
+        "file": null,
+        "pin": null,
+        "engines": null,
+        "read_error": false
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "release": {
+        "status": "ok",
+        "changesets": null,
+        "latest": {
+          "tag": "v1.2.0",
+          "published_at": "2026-11-30T09:00:00Z",
+          "url": "https://github.com/example/app/releases/tag/v1.2.0",
+          "compare": "ahead",
+          "ahead": 6,
+          "commits": [
+            {
+              "at": "2026-12-02T10:00:00Z",
+              "type": "docs",
+              "breaking": false
+            },
+            {
+              "at": "2026-12-03T10:00:00Z",
+              "type": "chore",
+              "breaking": false
+            },
+            {
+              "at": "2026-12-05T10:00:00Z",
+              "type": "fix",
+              "breaking": false
+            },
+            {
+              "at": "2026-12-10T10:00:00Z",
+              "type": "feat",
+              "breaking": false
+            },
+            {
+              "at": "2026-12-11T10:00:00Z",
+              "type": "refactor",
+              "breaking": true
+            },
+            {
+              "at": "2026-12-12T10:00:00Z",
+              "type": "other",
+              "breaking": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "quiet",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://github.com/example/quiet",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [],
+      "runs": {},
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "startup": {
+        "status": "ok",
+        "runs": {}
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      },
+      "runtime": {
+        "file": null,
+        "pin": null,
+        "engines": null,
+        "read_error": false
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "release": {
+        "status": "ok",
+        "changesets": null,
+        "latest": {
+          "tag": "v2.0.0",
+          "published_at": "2026-10-01T00:00:00Z",
+          "url": "https://github.com/example/quiet/releases/tag/v2.0.0",
+          "compare": "ahead",
+          "ahead": 5,
+          "commits": [
+            {
+              "at": "2026-10-02T00:00:00Z",
+              "type": "docs",
+              "breaking": false
+            },
+            {
+              "at": "2026-10-09T00:00:00Z",
+              "type": "chore",
+              "breaking": false
+            },
+            {
+              "at": "2026-10-16T00:00:00Z",
+              "type": "ci",
+              "breaking": false
+            },
+            {
+              "at": "2026-10-23T00:00:00Z",
+              "type": "test",
+              "breaking": false
+            },
+            {
+              "at": "2026-10-30T00:00:00Z",
+              "type": "build",
+              "breaking": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "never",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://github.com/example/never",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [],
+      "runs": {},
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "startup": {
+        "status": "ok",
+        "runs": {}
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      },
+      "runtime": {
+        "file": null,
+        "pin": null,
+        "engines": null,
+        "read_error": false
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "release": {
+        "status": "ok",
+        "changesets": null,
+        "latest": null
+      }
+    },
+    {
+      "name": "forked",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://github.com/example/forked",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [],
+      "runs": {},
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "startup": {
+        "status": "ok",
+        "runs": {}
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      },
+      "runtime": {
+        "file": null,
+        "pin": null,
+        "engines": null,
+        "read_error": false
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "release": {
+        "status": "ok",
+        "changesets": null,
+        "latest": {
+          "tag": "v3.0.0",
+          "published_at": "2026-09-01T00:00:00Z",
+          "url": "https://github.com/example/forked/releases/tag/v3.0.0",
+          "compare": "diverged",
+          "ahead": 2,
+          "commits": [
+            {
+              "at": "2026-09-05T00:00:00Z",
+              "type": "fix",
+              "breaking": false
+            },
+            {
+              "at": "2026-09-06T00:00:00Z",
+              "type": "feat",
+              "breaking": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

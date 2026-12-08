@@ -16,6 +16,7 @@
     "pr_run_limit": 2,
     "secret_warn_days": 80,
     "secret_ignore": [],
+    "release_warn_days": 7,
     "infra_retry_limit": 6,
     "auto_merge": { "enabled": true, "limit_per_repo": 1 },
     "parallel_agents": 3,

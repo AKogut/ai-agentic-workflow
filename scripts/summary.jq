@@ -11,7 +11,10 @@
 #
 # - Waits for you: kogut's PRs for the owner to review or take over, Dependabot
 #   PRs ready by the gate, answered tasks and feature plans, and what only the
-#   owner can do: replace a token a workflow was refused, rotate an old secret.
+#   owner can do: replace a token a workflow was refused, rotate an old secret,
+#   cut a release for merged work that waits for one, and merge a release PR
+#   of the owner's own (kogut's are with kogut's PRs, and a draft is still the
+#   owner's work in progress).
 # - Red: red workflows on the default branch (Dependabot's own runs aside) and
 #   workflows GitHub refuses to start, as in digest.jq, critical and high
 #   alerts, and PRs with red checks that the cooldown list does not already show.
@@ -24,6 +27,10 @@
 def link: "[#\(.number)](\(.url))";
 def section($title; $items): if $items == [] then empty else "**\($title)**", ($items[] | "- \(.)") end;
 def utc: .[0:16] | sub("T"; " ") + " UTC";
+# Where to see what merged since the latest release, as in digest.jq.
+def release_url($url; $branch):
+  if (.tag // "" | test("^[A-Za-z0-9._-]+$")) then "\($url)/compare/\(.tag)...\($branch)"
+  else .url // "\($url)/releases" end;
 def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.kind) (\(.cause.signature))" end;
 
 . as $root
@@ -31,7 +38,7 @@ def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.ki
 | ($read | map({key: .name, value: .url}) | from_entries) as $urls
 | [.repos[].name] as $names
 
-| [$read[] | .name as $n | .url as $u
+| [$read[] | .name as $n | .url as $u | (.default_branch // "main") as $b
     | ([.kogut_prs[] | select(.needs == "review") | "\($n) \(link): kogut's PR, green, for you to review and merge"]
      + [.kogut_prs[] | select(.needs == "owner") | "\($n) \(link): kogut's PR, past its follow-up limit, so it is yours"]
      + [.dependabot_prs[] | select(.ready_to_merge) | "\($n) \(link): ready to merge"
@@ -42,7 +49,15 @@ def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.ki
      + [.ci_failing[] | select(.cause.kind == "credentials")
          | "\($n) [\(.name)](\(.latest_run.url)): a token was refused (\(.cause.signature)), and only you can replace it"]
      + [(.secrets.items // [])[] | select(.stale)
-         | "\($n) [\(.name)](\($u)/settings/secrets/actions): a secret \(.age_days) days old, so it may have expired"])[]
+         | "\($n) [\(.name)](\($u)/settings/secrets/actions): a secret \(.age_days) days old, so it may have expired"]
+     + [(.release // {}) | select(.flagged == true)
+         | if .mechanism == "changesets" then
+             "\($n) [\(.count) changeset\(if .count == 1 then "" else "s" end)](\($u)/tree/\($b)/.changeset): waiting for a version PR since \(.oldest_at[0:10])"
+           else
+             "\($n) [\(.count) change\(if .count == 1 then "" else "s" end) since \(.tag // "the latest release")](\(release_url($u; $b))): not released, the oldest since \(.oldest_at[0:10])"
+           end]
+     + [(.release.version_prs // [])[] | select((.kogut | not) and (.draft | not))
+         | "\($n) \(link): a release PR, for you to review and merge"])[]
   ] as $waits
 
 | [$read[] | .name as $n | .url as $u | (.default_branch // "the default branch") as $b | (.alerts.by_severity // {}) as $s
