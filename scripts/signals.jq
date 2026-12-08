@@ -13,13 +13,15 @@ def ok_result: IN("SUCCESS", "SKIPPED", "NEUTRAL");
 def bad_result: IN("FAILURE", "TIMED_OUT", "CANCELLED", "ERROR", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE");
 
 # One entry per check on a PR, whether it came from Actions or a commit status.
-# A check run still in progress has an empty conclusion.
+# A check run still in progress has an empty conclusion. `workflow` is the name
+# of the Actions workflow that ran it, which a commit status has none of.
 def checks:
   [.statusCheckRollup[]? | {
     name: (.name // .context),
     result: ((.conclusion // "") as $c | if $c != "" then $c else (.state // "PENDING") end | ascii_upcase),
     url: (.detailsUrl // .targetUrl),
-    at: (.completedAt // .startedAt)
+    at: (.completedAt // .startedAt),
+    workflow: .workflowName
   }];
 
 def checks_state($checks):
@@ -365,6 +367,67 @@ def auto_merge_rule($p; $red):
     ] as $why
   | {eligible: ($why == []), why: $why};
 
+# The causes of a failed Pages deploy, which only a fresh run can clear (see
+# ci_action below).
+def fresh_run_only: ["pages-artifact-missing", "pages-artifact-duplicate"];
+
+# The failed Actions runs on a PR's head, each with why a retry must not take
+# it (`held`), or null. A retry of the failed jobs runs every job that depends
+# on them as well, so in a workflow that deploys to Pages it uploads a second
+# `github-pages` artifact, which actions/deploy-pages refuses: such a run is
+# held, as it is on the default branch (ci_plan below), whether its file says
+# so (`pages`) or its latest run there failed on a Pages deploy. A check names
+# its workflow only by name, so a run goes with the one workflow of that name,
+# and what is known of it comes from its file on the default branch. A run that
+# matches no workflow, or more than one, is held, and so is one whose file
+# collect.sh did not read whole (`file` is not "ok"), since every flag is false
+# then. A snapshot from before `file` records no read, and then only `pages`
+# and a failed Pages deploy hold a run, as before.
+def pr_failed_runs($c; $workflows):
+  any($workflows[]; .file != null) as $reads
+  | [$c[] | select(.result | bad_result)
+      | {id: (.url // "" | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber), name: .workflow}]
+  | group_by(.id)
+  | map(([.[].name | select(type == "string" and . != "")] | unique) as $names
+      | ($names | if length == 1 then .[0] else null end) as $name
+      | [$workflows[] | select($name != null and .name == $name)] as $matches
+      | ($matches | if length == 1 then .[0] else null end) as $w
+      | {
+          run: .[0].id, workflow: $name, path: $w.path,
+          held: (
+            if ($w.cause.signature // "" | IN(fresh_run_only[])) then
+              "its latest run on the default branch failed on a Pages deploy (\($w.cause.signature)), so a retry would run the Pages jobs again and add a second artifact of the same name"
+            elif $w.pages == true then
+              "it deploys to Pages, so a retry would run its Pages jobs again and add a second artifact of the same name"
+            elif ($reads | not) then null
+            elif $name == null then
+              "kogut cannot tell which workflow ran it, so not whether a retry would deploy to Pages again"
+            elif ($matches | length) > 1 then
+              "\($matches | length) workflows are named \($name), so kogut cannot tell which one ran it"
+            elif $w == null then
+              "no workflow of the repository is named \($name), so kogut cannot tell whether a retry would deploy to Pages again"
+            elif $w.file == "unread" then
+              "its workflow file could not be read on the default branch, so kogut cannot tell whether it deploys to Pages"
+            elif $w.file == "missing" and ($w.path // "" | startswith("dynamic/")) then
+              "it is one of GitHub's own workflows, which has no file to read or to retry it by"
+            elif $w.file == "missing" then
+              "its workflow file is not on the default branch, so kogut cannot tell whether it deploys to Pages"
+            elif $w.file != "ok" then
+              "its workflow is not active, so kogut did not read its file"
+            else null end)
+        });
+
+# What a red PR may retry (`retry`), and the failed runs held back from it with
+# the reason for each (`retry_held`), when $may says the PR is one to retry.
+# run-workflow.sh retries only a run `retry` names.
+def pr_retry($c; $workflows; $may; $reason):
+  pr_failed_runs($c; $workflows) as $runs
+  | [$runs[] | select(.held == null) | .run] as $free
+  | {
+      retry: (if $may and $free != [] then {runs: $free, reason: $reason} else null end),
+      retry_held: (if $may then [$runs[] | select(.held != null) | {run, workflow, path, reason: .held}] else [] end)
+    };
+
 # The Dependabot command that would get a stuck PR moving, if any. Only what
 # Dependabot and the owner wrote after the head commit counts, so anyone else's
 # comment, or a Dependabot message they copied, changes nothing. Commands go out
@@ -377,13 +440,14 @@ def auto_merge_rule($p; $red):
 # it says someone else edited the PR, recreating it is the way out; any other
 # answer is for the owner to read, and a command would only repeat it.
 # A red PR that no command would give a new head names the failed Actions runs
-# a retry may clear (`retry`). Whether the failure comes from the update is the
-# reader's call, and run-workflow.sh retries each run once.
+# a retry may clear (`retry`), and those it holds back (`retry_held`, see
+# pr_retry above). Whether the failure comes from the update is the reader's
+# call, and run-workflow.sh retries each run once.
 # A PR whose head commit and comments could not be read (`timeline_unread`)
 # gets neither: without its comments, a command the owner already asked on this
 # head, or Dependabot's answer to it, looks like none, and the command would go
 # out again under the owner's login.
-def dependabot_command($owner; $base_at):
+def dependabot_command($owner; $base_at; $workflows):
   checks as $c
   | (.timeline_unread == true) as $unread
   | (.head_committed_at // .createdAt) as $head_at
@@ -405,18 +469,17 @@ def dependabot_command($owner; $base_at):
      elif checks_state($c) == "red" and $failed_at != null and $base_at != null and $base_at > $failed_at then
        {name: "rebase", reason: "red on an older base: the default branch has moved since the checks failed"}
      else null end) as $command
-  | ([$c[] | select(.result | bad_result) | .url // "" | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber]
-     | unique) as $failed_runs
+  | pr_retry($c; $workflows;
+      checks_state($c) == "red" and $command == null and $asked == null and ($unread | not)
+        and .mergeable == "MERGEABLE";
+      "red on its current head, and no command would give it a new one") as $retry
   | {
       head_committed_at: $head_at,
       dependabot_note: ($note | if . then {at: .createdAt, text: (.body // "" | split("\n")[0] | .[0:200])} else null end),
       asked: ($asked | if . then {command: (.body | capture("^@dependabot (?<c>[a-z]+)").c), at: .createdAt} else null end),
       command: $command,
-      retry: (
-        if checks_state($c) == "red" and $command == null and $asked == null and ($unread | not)
-          and .mergeable == "MERGEABLE" and $failed_runs != [] then
-          {runs: $failed_runs, reason: "red on its current head, and no command would give it a new one"}
-        else null end),
+      retry: $retry.retry,
+      retry_held: $retry.retry_held,
       timeline_unread: $unread
     };
 
@@ -461,10 +524,11 @@ def release_cooldown($p):
 # first. The owner's words still come before that, and UNKNOWN is not a
 # conflict: GitHub has not worked it out yet.
 # A red PR that needs fix-ci names the failed Actions runs on its head
-# (`retry`), as a red Dependabot PR does: a failure the change did not cause is
-# cleared by a retry, not by a commit. Whether it is one is the reader's call,
-# and run-workflow.sh retries each run once.
-def kogut_pr($owner; $app; $p):
+# (`retry`), and those it holds back (`retry_held`), as a red Dependabot PR
+# does: a failure the change did not cause is cleared by a retry, not by a
+# commit. Whether it is one is the reader's call, and run-workflow.sh retries
+# each run once.
+def kogut_pr($owner; $app; $p; $workflows):
   . as $pr
   | checks as $c
   | checks_state($c) as $state
@@ -490,8 +554,8 @@ def kogut_pr($owner; $app; $p):
      elif $state == "green" and $cooldown.held == true then "cooldown"
      elif $state == "green" then "review"
      else "wait" end) as $needs
-  | ([$c[] | select(.result | bad_result) | .url // "" | capture("/actions/runs/(?<id>[0-9]+)").id | tonumber]
-     | unique) as $failed_runs
+  | pr_retry($c; $workflows; $needs == "fix-ci" and $pr.mergeable == "MERGEABLE";
+      "red on its current head, where a retry clears a failure the change did not cause") as $retry
   | {
       number: $pr.number, title: $pr.title, url: $pr.url,
       branch: $pr.headRefName,
@@ -504,10 +568,8 @@ def kogut_pr($owner; $app; $p):
       feedback: $feedback,
       cooldown: $cooldown,
       needs: $needs,
-      retry: (
-        if $needs == "fix-ci" and $pr.mergeable == "MERGEABLE" and $failed_runs != [] then
-          {runs: $failed_runs, reason: "red on its current head, where a retry clears a failure the change did not cause"}
-        else null end)
+      retry: $retry.retry,
+      retry_held: $retry.retry_held
     };
 
 # Work for kogut. A task is either an issue the owner labelled kogut-task,
@@ -1063,8 +1125,8 @@ def health($runs):
 # refuses, and only a fresh run can deploy.
 # It is started by hand at the head, once per head, even after a retry someone
 # made already, and a workflow that cannot be started waits for its next run.
-def fresh_run_only: ["pages-artifact-missing", "pages-artifact-duplicate"];
-
+# A failed run on a PR's head is held back from a retry for the same reason
+# (pr_failed_runs above).
 def fresh_run_reason($w):
   if ($w.cause.signature // "" | IN(fresh_run_only[])) then
     "a Pages deploy failed (\($w.cause.signature)), and only a fresh run can deploy: a retry adds a second artifact of the same name"
@@ -1138,7 +1200,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     | (.repo.last_commit_at // .repo.pushed_at | days_since) as $idle
     | ([.prs[] | select(.author.login == "app/dependabot")
         | dependabot_pr($required; $r.alerts.items // []; $p)
-          + dependabot_command($owner; $r.repo.last_commit_at)]
+          + dependabot_command($owner; $r.repo.last_commit_at; $r.workflows // [])]
         | split_majors | split_lockstep | map(.ready_to_merge = (.blockers == []))) as $dependabot
     | runtime_signal($node_schedule) as $runtime
     | {
@@ -1147,7 +1209,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         default_branch: .repo.default_branch,
         dependabot_prs: $dependabot,
         other_prs: [.prs[] | select(.author.login | IN("app/dependabot", "app/\($app)") | not) | other_pr($p)],
-        kogut_prs: [.prs[] | select(.author.login == "app/\($app)") | kogut_pr($owner; $app; $p)],
+        kogut_prs: [.prs[] | select(.author.login == "app/\($app)") | kogut_pr($owner; $app; $p; $r.workflows // [])],
         branches: branch_report($r),
         ci_failing: [$active[] | select(.health.streak > 0)
           | ci_plan(.; $r.runs[.id | tostring] // []; $r.repo.head_sha; $r.repo.last_commit_at; $app; $p) as $plan | {
