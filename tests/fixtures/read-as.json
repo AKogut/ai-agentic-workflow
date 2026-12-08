@@ -66,6 +66,59 @@
         }
       }
     },
-    "list": []
+    "list": [],
+    "startup_failures": {
+      "workflow_runs": [
+        { "id": 51, "workflow_id": 1, "conclusion": "startup_failure", "created_at": "2026-11-11T10:00:00Z" },
+        { "id": 52, "workflow_id": 1, "conclusion": "startup_failure", "created_at": "2026-11-10T10:00:00Z" },
+        { "id": 53, "workflow_id": 99, "conclusion": "startup_failure", "created_at": "2026-11-11T09:00:00Z" }
+      ]
+    },
+    "startup_runs": {
+      "workflow_runs": [
+        { "id": 51, "event": "pull_request_target", "status": "completed", "conclusion": "startup_failure", "created_at": "2026-11-11T10:00:00Z", "head_branch": "dependabot/npm_and_yarn/a", "html_url": "https://github.com/example/flakemetry/actions/runs/51" },
+        { "id": 52, "event": "pull_request_target", "status": "completed", "conclusion": "startup_failure", "created_at": "2026-11-10T10:00:00Z", "head_branch": "dependabot/npm_and_yarn/b", "html_url": "https://github.com/example/flakemetry/actions/runs/52" },
+        { "id": 50, "event": "pull_request_target", "status": "completed", "conclusion": "success", "created_at": "2026-11-09T10:00:00Z", "head_branch": "dependabot/npm_and_yarn/c", "html_url": "https://github.com/example/flakemetry/actions/runs/50" }
+      ]
+    },
+    "docs_list": {
+      "data": {
+        "repository": {
+          "readme": { "byteSize": 120 },
+          "contributing": { "byteSize": 70000 },
+          "docs": {
+            "entries": [
+              { "path": "docs/adr", "type": "tree", "size": 0, "object": { "entries": [{ "path": "docs/adr/0001-node.md", "type": "blob", "size": 50, "object": {} }] } },
+              {
+                "path": "docs/guide", "type": "tree", "size": 0,
+                "object": {
+                  "entries": [
+                    { "path": "docs/guide/setup.md", "type": "blob", "size": 80, "object": {} },
+                    { "path": "docs/guide/deep", "type": "tree", "size": 0, "object": { "entries": [{ "path": "docs/guide/deep/more.md", "type": "blob", "size": 40 }] } }
+                  ]
+                }
+              },
+              { "path": "docs/notes.txt", "type": "blob", "size": 10, "object": {} },
+              { "path": "docs/odd name.md", "type": "blob", "size": 10, "object": {} }
+            ]
+          },
+          "html": { "byteSize": 900 },
+          "png": { "byteSize": 200000 },
+          "head": {
+            "html": { "nodes": [{ "committedDate": "2026-11-10T10:26:36Z" }] },
+            "png": { "nodes": [{ "committedDate": "2026-11-01T16:07:22Z" }] }
+          }
+        }
+      }
+    },
+    "docs_text": {
+      "data": {
+        "repository": {
+          "f0": { "text": "SENTINEL-README Use Node.js 24+ (pinned in `.nvmrc`).\n", "isBinary": false, "isTruncated": false },
+          "f1": { "text": "SENTINEL-MORE nothing about the runtime here\n", "isBinary": false, "isTruncated": false },
+          "f2": { "text": "SENTINEL-SETUP Building needs Node 22.18 or later.\n", "isBinary": false, "isTruncated": false }
+        }
+      }
+    }
   }
 }

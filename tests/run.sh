@@ -636,6 +636,195 @@ check "a list that could not be read is mentioned, and changes nothing else" \
   "$(sec_digest "$sec_unavailable")"
 
 echo
+echo "workflows that cannot start"
+su_fixture=tests/fixtures/startup.json
+su_signals() { KOGUT_NOW=2026-12-08T12:00:00Z jq -c -f scripts/signals.jq; }
+su="$(su_signals <"$su_fixture")"
+su_unavailable="$(jq -c '.repos[0].startup = {status: "unavailable", runs: {}}' "$su_fixture" | su_signals)"
+su_partial="$(jq -c '.repos[0].startup.status = "partial"' "$su_fixture" | su_signals)"
+su_helpers='def w($p): .repos[0].ci_startup.workflows[] | select(.path == ".github/workflows/\($p).yml");
+  def startup_keys: [.repos[0].findings[] | select(.kind == "ci-startup") | .key];'
+su_check() { check "$1" "$su_helpers $2" "${3:-$su}"; }
+su_check "a workflow refused on every PR since it last started is read from its runs on every branch" \
+  'w("auto-merge") | .streak == 3 and .of_runs == 4 and .since == "2026-12-05T14:53:59Z" and .last_started_at == "2026-12-01T13:31:16Z"
+     and .branches == 3 and .events == ["pull_request_target"] and .scope == "repository" and .flagged'
+su_check "a skipped or cancelled run says nothing either way, so the latest run is the latest refusal" \
+  'w("auto-merge") | .latest_run == {id: 102, event: "pull_request_target", created_at: "2026-12-08T09:59:13Z",
+     url: "https://github.com/example/ops/actions/runs/102"}'
+su_check "refusals on one PR's branch alone are that PR's business" \
+  'w("pr") | .streak == 2 and .branches == 1 and .scope == "branch" and (.flagged | not)'
+su_check "refusals on two branches are the repository's, even with no start in the runs read" \
+  'w("two") | .scope == "repository" and .flagged and .last_started_at == null'
+su_check "a workflow that started after its refusals is not listed" \
+  '[.repos[0].ci_startup.workflows[].path] | index(".github/workflows/again.yml") == null'
+su_check "one refusal on the default branch is a finding once it is a day old, and not before" \
+  '(w("weekly") | .streak == 1 and .flagged) and (w("fresh") | .streak == 1 and .scope == "repository" and (.flagged | not))'
+su_check "a dynamic workflow, or one that is not active, is not judged" \
+  '[.repos[0].ci_startup.workflows[].id] == [1, 2, 4, 5, 6]'
+su_check "each one flagged is a finding with a stable key" \
+  'startup_keys == ["ci:startup:.github/workflows/auto-merge.yml", "ci:startup:.github/workflows/weekly.yml", "ci:startup:.github/workflows/two.yml"]
+     and (.repos[0].findings[] | select(.key == "ci:startup:.github/workflows/auto-merge.yml")
+       | .auto and .title == "CI: Dependabot auto-merge cannot start" and .slug == "ci-startup-github-workflows-auto-merge-yml"
+         and .facts.streak == 3 and .facts.events == ["pull_request_target"])'
+su_check "nothing is retried or started for it, and it says why" \
+  'all(.repos[0].ci_startup.workflows[]; .action == null and (.held | contains("refused the same way")))'
+su_check "no branch name reaches the digest" \
+  '.repos[0] | tojson | (contains("fix/trigger") or contains("kogut/docs") or contains("broken/file") or contains("feature/a")) | not'
+su_check "runs that could not be read judge nothing" \
+  '.repos[0].ci_startup == {status: "unavailable", workflows: []} and startup_keys == []' "$su_unavailable"
+su_check "a snapshot from before refusals were read counts as not read" \
+  '.repos[0].ci_startup.status == "unavailable" and startup_keys == []' \
+  "$(jq -c '.repos[0] |= del(.startup)' "$su_fixture" | su_signals)"
+su_check "a partial read still judges the workflows it read" \
+  '.repos[0].ci_startup.status == "partial" and (startup_keys | length) == 3' "$su_partial"
+check "a red workflow whose latest run GitHub refused to start is neither retried nor started by hand, and says why" \
+  "$(wf epsilon flaky) | .action == null and (.held | startswith(\"GitHub refused to start its latest run\"))" \
+  "$(jq '(.repos[] | select(.name == "epsilon") | .runs["71"][0].conclusion) = "startup_failure"' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+
+su_plan() {
+  jq -c -n -L scripts --argjson d "$(jq -c '.repos[0]' <<<"$1")" --argjson issues "$2" \
+    'include "issues"; plan($d; $issues; {}; "2026-12-08"; "https://example.com/kogut")'
+}
+su_issues='[{"number": 9, "title": "CI: Dependabot auto-merge cannot start", "url": "u9", "key": "ci:startup:.github/workflows/auto-merge.yml", "body": "old"},
+  {"number": 10, "title": "CI: Gone cannot start", "url": "u10", "key": "ci:startup:.github/workflows/gone.yml", "body": "old"}]'
+check "the issue's facts give the streak, its branches as a count, its events, and why a retry cannot help" \
+  '.[] | select(.key == "ci:startup:.github/workflows/auto-merge.yml") | .action == "open" and (.body
+     | contains("- Workflow: `Dependabot auto-merge` (`.github/workflows/auto-merge.yml`)\n- Runs in a row that GitHub refused to start, on any branch: 3 of the last 4 (3 branches, from `pull_request_target`)\n- Refused since: 2026-12-05\n- Last run that started: 2026-12-01\n- Latest run: [pull_request_target on 2026-12-08](https://github.com/example/ops/actions/runs/102)\n")
+       and contains("a retry is refused the same way"))' "$(su_plan "$su" '[]')"
+check "a workflow that starts again closes its issue, and says so" \
+  '[.[] | select(.number == 9 or .number == 10) | [.number, .action, .comment]]
+     == [[9, "close", "On 2026-12-08 kogut no longer reports this: `.github/workflows/auto-merge.yml` starts again. Closing."],
+         [10, "close", "On 2026-12-08 kogut no longer reports this: `.github/workflows/gone.yml` starts again. Closing."]]' \
+  "$(su_plan "$(jq -c '.repos[0].startup.runs["1"] |= [{id: 108, event: "pull_request", status: "completed", conclusion: "success",
+      created_at: "2026-12-08T11:00:00Z", head_branch: "x", url: "u"}] + .' "$su_fixture" | su_signals)" "$su_issues")"
+check "issues stay open while the runs could not be read in full" \
+  '[.[] | select(.number == 9 or .number == 10) | .action] == ["keep", "keep"]' "$(su_plan "$su_unavailable" "$su_issues")"
+check "and a partial read keeps one whose workflow it did not read" \
+  '[.[] | select(.number == 10) | .action] == ["keep"]' "$(su_plan "$su_partial" "$su_issues")"
+check "the digest is red and names each workflow that cannot start, with its streak, and only those flagged" \
+  '.[0] | .status == "red" and (.text | contains("**Cannot start:**\n- [Dependabot auto-merge](https://github.com/example/ops/actions/runs/102), refused 3 in a row since 2026-12-05\n- [Weekly]")
+     and contains("[Two PRs]") and (contains("[PR checks]") or contains("[Fresh]") | not))' "$(jq -c -f scripts/digest.jq <<<"$su")"
+check "runs that could not be read are said in the digest, and change nothing" \
+  '.[0] | .status == "green" and (.text | contains("**Startup failures:** could not be read.") and contains("Nothing needs you."))' \
+  "$(jq -c -f scripts/digest.jq <<<"$su_unavailable")"
+check "the summary lists a workflow that cannot start as red" \
+  '.status == "red" and (.text | contains("**Red**\n- ops [Dependabot auto-merge](https://github.com/example/ops/actions/runs/102): GitHub refuses to start it, 3 in a row since 2026-12-05\n"))' \
+  "$(jq -c --argjson reports "$(jq -c -f scripts/digest.jq <<<"$su")" -f scripts/summary.jq <<<"$su")"
+
+echo
+echo "docs that disagree with the code"
+dn_text() { jq -cn --arg t "$1" '[{path: "README.md", text: $t}]' | jq -c -f scripts/doc-node.jq; }
+dn_requirements='- **Node.js** 24+ (see the guide)
+Requires Node ≥ 23.0, the Active LTS line
+Building needs Node 22.18 or later and pnpm 10+
+Use Node.js 21 and up
+Node 20.x
+[![Node](https://img.shields.io/badge/node-%3E%3D19.0-brightgreen)](package.json)
+[![Node](https://img.shields.io/badge/node-18.14-339933)](https://nodejs.org/)
+Node >=14'
+dn_mentions='FROM node:26-trixie-slim
+npm i -D @types/node@24, and @types/node 24+
+node-version: 24
+kind node image 1.31+, and a Kubernetes node 1.31+
+Needs docker and Node 24 with npm.
+We moved from Node 22 to Node 24 in 2026.
+node --version    # expect v24.x
+[![Node](https://img.shields.io/badge/node-LTS-brightgreen)](./.nvmrc)'
+dn_pin='- Node.js 22.12+ (pinned in `.nvmrc`)
+- Node.js 24+ (`.node-version` holds the exact one)
+- Node.js 22+, or Node 22.18 or later
+[![Node](https://img.shields.io/badge/node-26.14-339933)](./.nvmrc)'
+check "a floor or a line stated as a requirement is read as its major" \
+  '. == [{path: "README.md", node: ([14, 18, 19, 20, 21, 22, 23, 24] | map({major: ., pin: false}))}]' "$(dn_text "$dn_requirements")"
+check "a Docker tag, a package, a CI key, a Kubernetes node, prose and a badge without a number state nothing" \
+  '. == []' "$(dn_text "$dn_mentions")"
+check "a statement on a line that names the pin file speaks for the pin, and each is kept once" \
+  '.[0].node == [{major: 22, pin: false}, {major: 22, pin: true}, {major: 24, pin: true}, {major: 26, pin: true}]' "$(dn_text "$dn_pin")"
+check "the answer carries no text from the file" \
+  'all(.[]; keys == ["node", "path"] and all(.node[]; keys == ["major", "pin"] and (.major | type) == "number" and (.pin | type) == "boolean"))
+     and (tojson | contains("Building") or contains("guide") | not)' "$(dn_text "$dn_requirements")"
+check "a file that states nothing, or has no text, is left out" \
+  '. == []' "$(jq -cn '[{path: "a.md", text: "no runtime here"}, {path: "b.md", text: null}]' | jq -c -f scripts/doc-node.jq)"
+
+dc_fixture=tests/fixtures/docs.json
+dc_signals() { KOGUT_NOW=2026-12-08T12:00:00Z jq -c -f scripts/signals.jq; }
+dc="$(dc_signals <"$dc_fixture")"
+dc_unavailable="$(jq -c '.repos[0].docs = {status: "unavailable", files: [], read: 0, skipped: 0}
+  | .repos[0].social_preview = {status: "unavailable"}' "$dc_fixture" | dc_signals)"
+dc_clean="$(jq -c '.repos[0].docs.files = [{path: "README.md", node: [{major: 26, pin: true}]}]
+  | .repos[0].social_preview.png_at = .repos[0].social_preview.html_at' "$dc_fixture" | dc_signals)"
+dc_helpers='def d: .repos[0].docs; def docs_keys: [.repos[0].findings[] | select(.kind | startswith("docs-")) | .key];'
+dc_check() { check "$1" "$dc_helpers $2" "${3:-$dc}"; }
+dc_check "the pin file's own line, a floor above the pin, and one engines does not allow are stale" \
+  'd | .judged and .line == 26 and .pin_file == ".nvmrc" and .read == 5 and .skipped == 1
+     and .stale == [{path: "README.md", majors: [24]}, {path: "docs/a.md", majors: [28]}, {path: "docs/c.md", majors: [20]}]'
+dc_check "a floor engines allows, on a line that does not name the pin file, is the floor the project supports" \
+  '[d.stale[].path] | index("CONTRIBUTING.md") == null'
+dc_check "the stale docs are one finding that names the files and the majors, as numbers" \
+  '.repos[0].findings[] | select(.key == "docs:node") | .auto and .kind == "docs-node" and .slug == "docs-node"
+     and .title == "Docs: 3 files name Node 20, 24 and 28, but .nvmrc pins 26"
+     and .facts == {pin_file: ".nvmrc", line: 26, engines: ">=22.18",
+       files: [{path: "README.md", majors: [24]}, {path: "docs/a.md", majors: [28]}, {path: "docs/c.md", majors: [20]}]}'
+dc_check "one stale file is named in the title" \
+  '.repos[0].findings[] | select(.key == "docs:node") | .title == "Docs: README.md names Node 24, but .nvmrc pins 26"' \
+  "$(jq -c '.repos[0].docs.files |= map(select(.path | IN("README.md", "CONTRIBUTING.md")))' "$dc_fixture" | dc_signals)"
+dc_check "without engines, a floor below the pin is stale too" \
+  '[d.stale[].path] == ["README.md", "CONTRIBUTING.md", "docs/a.md", "docs/c.md"]' \
+  "$(jq -c '.repos[0].runtime.engines = null' "$dc_fixture" | dc_signals)"
+dc_check "an engines kogut cannot read clears a floor below the pin, never the pin file's own line or one above the pin" \
+  'd.stale == [{path: "README.md", majors: [24]}, {path: "docs/a.md", majors: [28]}]' \
+  "$(jq -c '.repos[0].runtime.engines = "22 - 24"' "$dc_fixture" | dc_signals)"
+dc_check "a repository without a pin, or with one that names no fixed line, has nothing to judge" \
+  'all(.[]; (.repos[0].docs | .judged and .line == null and .stale == []) and all(.repos[0].findings[]; .key != "docs:node"))' \
+  "$(for pin in null '"lts/*"'; do jq -c ".repos[0].runtime.pin = $pin" "$dc_fixture" | dc_signals; done | jq -cs .)"
+dc_check "a pin that could not be read judges nothing" \
+  'd | (.judged | not) and .stale == []' "$(jq -c '.repos[0].runtime.read_error = true' "$dc_fixture" | dc_signals)"
+dc_check "docs that could not be read judge nothing" \
+  '(d | .status == "unavailable" and (.judged | not) and .stale == []) and docs_keys == []' "$dc_unavailable"
+dc_check "a snapshot from before docs were read counts as not read" \
+  '(d | .status == "unavailable" and (.judged | not)) and .repos[0].social_preview.status == "unavailable" and docs_keys == []' \
+  "$(jq -c '.repos[0] |= del(.docs, .social_preview)' "$dc_fixture" | dc_signals)"
+dc_check "a social preview older than its page is a finding, with both dates" \
+  '.repos[0] | (.social_preview == {status: "ok", html_at: "2026-12-08T10:26:36Z", png_at: "2026-11-30T16:07:22Z", stale: true})
+     and (.findings[] | select(.key == "docs:social-preview") | .auto and .kind == "docs-social-preview" and .slug == "docs-social-preview"
+       and .facts == {html_at: "2026-12-08T10:26:36Z", png_at: "2026-11-30T16:07:22Z"})'
+dc_check "an image as new as its page or newer, or a missing file, is no finding" \
+  'length == 4 and all(.[]; .repos[0].social_preview.stale == false and all(.repos[0].findings[]; .key != "docs:social-preview"))' \
+  "$(for change in '.png_at = .html_at' '.png_at = "2026-12-09T00:00:00Z"' '.png = false' '.html = false'; do
+       jq -c ".repos[0].social_preview |= ($change)" "$dc_fixture" | dc_signals; done | jq -cs .)"
+
+dc_plan() {
+  jq -c -n -L scripts --argjson d "$(jq -c '.repos[0]' <<<"$1")" --argjson issues "$2" \
+    'include "issues"; plan($d; $issues; {}; "2026-12-08"; "https://example.com/kogut")'
+}
+dc_issues='[{"number": 3, "title": "Docs: README.md names Node 24, but .nvmrc pins 26", "url": "u3", "key": "docs:node", "body": "old"},
+  {"number": 4, "title": "Docs: the social preview is older than the page it is rendered from", "url": "u4", "key": "docs:social-preview", "body": "old"}]'
+check "the issue's facts give the pin, engines and each file's majors" \
+  '.[] | select(.key == "docs:node") | .action == "open" and (.body | contains("- Pin: Node 26 in `.nvmrc`, `engines.node`: `>=22.18`\n- `README.md` states Node 24\n- `docs/a.md` states Node 28\n- `docs/c.md` states Node 20\n"))' \
+  "$(dc_plan "$dc" '[]')"
+check "the social preview's facts give the last change of each file" \
+  '.[] | select(.key == "docs:social-preview") | .action == "open" and (.body | contains("- `.github/assets/social-preview.html` last changed on 2026-12-08\n- `.github/assets/social-preview.png` last changed on 2026-11-30\n"))' \
+  "$(dc_plan "$dc" '[]')"
+check "once the docs and the image agree, both issues close and say why" \
+  '[.[] | [.number, .action, .comment]] == [
+     [3, "close", "On 2026-12-08 kogut no longer reports this: the docs state no Node version that the pin and `engines` disagree with. Closing."],
+     [4, "close", "On 2026-12-08 kogut no longer reports this: the social preview is as new as the page it is rendered from. Closing."]]' \
+  "$(dc_plan "$dc_clean" "$dc_issues")"
+check "both stay open while what they rest on could not be read" \
+  '[.[] | .action] == ["keep", "keep"]' "$(dc_plan "$dc_unavailable" "$dc_issues")"
+check "the digest is yellow and names each stale file with its majors, and the preview's dates" \
+  '.[0] | .status == "yellow" and (.text | contains("**Docs:** `README.md` states Node 24; `docs/a.md` states Node 28; `docs/c.md` states Node 20, but `.nvmrc` pins 26.")
+     and contains("**Social preview:** the image last changed on 2026-11-30, and the page it is rendered from on 2026-12-08.")
+     and (contains("Nothing needs you.") | not))' "$(jq -c -f scripts/digest.jq <<<"$dc")"
+check "docs that agree stay out of the digest" \
+  '.[0] | .status == "green" and (.text | (contains("Docs") or contains("Social")) | not) and (.text | contains("Nothing needs you."))' \
+  "$(jq -c -f scripts/digest.jq <<<"$dc_clean")"
+check "docs that could not be read are said in the digest, and change nothing" \
+  '.[0] | .status == "green" and (.text | contains("**Docs:** could not be read.") and contains("Nothing needs you."))' \
+  "$(jq -c -f scripts/digest.jq <<<"$dc_unavailable")"
+
+echo
 echo "progress report"
 check "kogut's merges are the PRs the App merged" \
   "$p_repo"' p("alpha") | .kogut.merged == 1' "$progress"
@@ -1192,6 +1381,9 @@ check "a red workflow gets a ci-doctor, with its latest run and the cause code r
 check "a red workflow with no file in .github/workflows waits for the main session, and one with a file still gets a ci-doctor" \
   '([.run[] | [.role, .path, .run]] == [["ci-doctor", ".github/workflows/ci.yml", 11]]) and ([.waiting[] | [.role, .path, .run, .why]] == [["ci-doctor", "dynamic/dependabot/dependabot-updates", 12, "no workflow file in .github/workflows: the main session reads it itself with ./scripts/failed-log.sh"]])' \
   "$(plan_of '{mode: "analyze", repos: [r("a"; {ci_failing: [red("ci"; 11), red("dependabot-updates"; 12) + {path: "dynamic/dependabot/dependabot-updates"}]})], holds: {}, busy: {}, limit: 3}')"
+check "a red workflow whose latest run GitHub refused to start waits for the main session, since it left no log" \
+  '.run == [] and ([.waiting[] | [.role, .path, (.why | startswith("GitHub refused to start its latest run"))]] == [["ci-doctor", ".github/workflows/ci.yml", true]])' \
+  "$(plan_of '{mode: "analyze", repos: [r("a"; {ci_failing: [red("ci"; 11) + {latest_run: {id: 11, url: "r11", conclusion: "startup_failure"}}]})], holds: {}, busy: {}, limit: 3}')"
 check "a ready major gets an upgrade review, and neither a major in its cooldown nor a minor does" \
   '[.run[] | [.role, .key, [.prs[].number]]] == [["upgrade-reviewer", "a#1", [1]]]' \
   "$(plan_of '{mode: "sweep", repos: [r("a"; {dependabot_prs: [major(1), major(2) + {ready_to_merge: false}, pr(3) + {semver: "minor"}]})], holds: {}, busy: {}, limit: 3}')"
@@ -2319,11 +2511,15 @@ case "$*" in
   *"/environments/"*"/secrets"*) if app; then refuse 403 "Resource not accessible by integration"; fi; answer secrets ;;
   *"/environments?"*) answer environments ;;
   *"/rules/branches/"*) answer rules ;;
+  *"status=startup_failure"*) answer startup_failures ;;
+  *"/runs?per_page="*) answer startup_runs ;;
   *"/runs?"*) answer runs ;;
   *"/actions/workflows?"*) answer workflows ;;
   *"/contents/"*) refuse 404 "Not Found" ;;
   *"/commits/"*) answer commit ;;
   *"refs(refPrefix"*) answer refs ;;
+  *"history(first: 1"*) if [ -n "${FAKE_DOCS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer docs_list ;;
+  *"isBinary"*) answer docs_text ;;
   *graphql*) answer pulls ;;
   "pr list"* | "issue list"*) answer list ;;
   "api repos/"*) if app; then answer repo_as_app; else answer repo; fi ;;
@@ -2372,6 +2568,65 @@ check "a setting GitHub did not show is no gap, and one that is off still is" \
   "$(jq '(.repos[] | select(.name == "alpha") | .repo) |= (.allow_auto_merge = null | .delete_branch_on_merge = null)
     | (.repos[] | select(.name == "beta") | .repo.allow_auto_merge) = false' tests/fixtures/state.json |
     KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+# The same collect.sh and fake gh, on the read-as fixture changed by a jq
+# program, as the owner; FAKE_DOCS_FAIL makes the docs listing fail.
+nc_collect() {
+  jq "$1" "$ra_fixture" >"$ra_dir/changed.json"
+  cp "$ra_dir/none.json" "$ra_dir/copy/kogut.config.json"
+  rm -f "$ra_dir/state.json"
+  : >"$ra_dir/gh.log"
+  env -u GH_TOKEN FAKE_DOCS_FAIL="${2:-}" GH_LOG="$ra_dir/gh.log" FIXTURE="$ra_dir/changed.json" KOGUT_STATE="$ra_dir/state.json" \
+    PATH="$ra_dir/bin:$PATH" "$ra_dir/copy/scripts/collect.sh" flakemetry >/dev/null 2>"$ra_dir/err" || true
+  [ -s "$ra_dir/state.json" ] || echo null >"$ra_dir/state.json"
+  jq -n --slurpfile state "$ra_dir/state.json" --rawfile log "$ra_dir/gh.log" \
+    '{state: $state[0], log: ($log | split("\n") | map(select(. != "")))}'
+}
+nc_calls='def calls($s): [.log[] | select(contains($s))];'
+check "collect.sh lists the refusals once, then reads on every branch the runs of each active workflow they name" \
+  "$nc_calls"' (.state.repos[0].startup | .status == "ok" and (.runs | keys) == ["1"] and (.runs["1"] | map(.id)) == [51, 52, 50]
+     and .runs["1"][0] == {id: 51, event: "pull_request_target", status: "completed", conclusion: "startup_failure",
+       created_at: "2026-11-11T10:00:00Z", head_branch: "dependabot/npm_and_yarn/a", url: "https://github.com/example/flakemetry/actions/runs/51"})
+   and (calls("status=startup_failure") | length) == 1
+   and (calls("/runs?per_page=") | length == 1 and (.[0] | contains("/workflows/1/runs?per_page=")))' "$ra_owner"
+check "and the signals find the workflow GitHub refuses to start" \
+  '.repos[0].ci_startup.workflows | length == 1 and (.[0] | del(.held) == {id: 1, name: "CI", path: ".github/workflows/ci.yml",
+     action: null, streak: 2, of_runs: 3, since: "2026-11-10T10:00:00Z", last_started_at: "2026-11-09T10:00:00Z",
+     branches: 2, events: ["pull_request_target"],
+     latest_run: {id: 51, event: "pull_request_target", created_at: "2026-11-11T10:00:00Z", url: "https://github.com/example/flakemetry/actions/runs/51"},
+     scope: "repository", flagged: true})' \
+  "$(jq '.state' <<<"$ra_owner" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq)"
+check "a workflow whose default branch started after its newest refusal costs no second call" \
+  "$nc_calls"' .state.repos[0].startup == {status: "ok", runs: {}} and calls("/runs?per_page=") == []' \
+  "$(nc_collect '.responses.runs = {workflow_runs: [{id: 60, event: "push", status: "completed", conclusion: "success",
+    created_at: "2026-11-12T00:00:00Z", run_attempt: 1, head_sha: "1111111111111111111111111111111111111111", html_url: "u60"}]}')"
+check "at most five workflows are read, newest refusal first, and then the read is partial" \
+  "$nc_calls"' (.state.repos[0].startup | .status == "partial" and (.runs | keys) == ["3", "4", "5", "6", "7"])
+   and (calls("/runs?per_page=") | length) == 5' \
+  "$(nc_collect '.responses.workflows = {workflows: [range(1; 8) | {id: ., name: "W\(.)", path: ".github/workflows/w\(.).yml", state: "active"}]}
+    | .responses.startup_failures = {workflow_runs: [range(1; 8) | {id: (50 + .), workflow_id: ., conclusion: "startup_failure",
+        created_at: "2026-11-0\(.)T10:00:00Z"}]}')"
+check "refusals or a workflow's runs that cannot be read leave the read unavailable" \
+  '[.[] | .state.repos[0].startup] == [{status: "unavailable", runs: {}}, {status: "unavailable", runs: {}}]' \
+  "$({ nc_collect '.responses.startup_failures = null'; nc_collect 'del(.responses.startup_runs)'; } | jq -cs .)"
+check "collect.sh reads README, CONTRIBUTING and docs/ within the caps, never a decision record, and keeps only paths and Node majors" \
+  "$nc_calls"' (.state.repos[0].docs == {status: "ok", files: [{path: "README.md", node: [{major: 24, pin: true}]},
+       {path: "docs/guide/setup.md", node: [{major: 22, pin: false}]}], read: 3, skipped: 2})
+   and (.state | tojson | contains("SENTINEL") | not)
+   and (calls("isBinary") | length == 1 and (.[0] | contains("-f f0=main:README.md -f f1=main:docs/guide/deep/more.md -f f2=main:docs/guide/setup.md ")
+     and (contains("CONTRIBUTING") or contains("adr/") or contains("odd") | not)))' "$ra_owner"
+check "collect.sh keeps the last commit date of the social preview and of its page" \
+  '.state.repos[0].social_preview == {status: "ok", html: true, png: true, html_at: "2026-11-10T10:26:36Z", png_at: "2026-11-01T16:07:22Z"}' "$ra_owner"
+check "with read_as app the docs and the refusals are read with the App's read token too" \
+  "$nc_calls"' (calls("history(first: 1") + calls("isBinary") + calls("status=startup_failure") + calls("/runs?per_page="))
+     | length == 4 and all(.[]; startswith("read-token "))' "$ra_app"
+check "a docs listing that fails leaves the docs and the preview unavailable, and reads no document" \
+  "$nc_calls"' (.state.repos[0] | .docs == {status: "unavailable", files: [], read: 0, skipped: 0} and .social_preview == {status: "unavailable"})
+   and calls("isBinary") == []' "$(nc_collect '.' yes)"
+check "documents that cannot be read leave the docs unavailable, and the preview as read" \
+  '.state.repos[0] | .docs.status == "unavailable" and .social_preview.status == "ok"' "$(nc_collect 'del(.responses.docs_text)')"
+check "without README, CONTRIBUTING or docs/ nothing is read, and there is nothing to judge" \
+  "$nc_calls"' .state.repos[0].docs == {status: "ok", files: [], read: 0, skipped: 0} and calls("isBinary") == []' \
+  "$(nc_collect '.responses.docs_list.data.repository |= (.readme = null | .contributing = null | .docs = null)')"
 ra_plan() {
   jq -c -n -L scripts --argjson d "$1" --argjson texts '{}' \
     --argjson issues '[{"number": 5, "title": "Security: critical and high Dependabot alerts", "url": "u5", "key": "alerts", "body": "old"}]' \

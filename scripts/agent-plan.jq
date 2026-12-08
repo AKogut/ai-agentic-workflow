@@ -15,7 +15,9 @@ def doctors($r):
   [(.ci_failing // [])[] | select(.latest_run.id != null)
     | {role: "ci-doctor", repo: $r, workflow: .name, path, run: .latest_run.id, url: .latest_run.url,
        cause: (.cause.kind // "unknown"), writes: false,
-       why: (if (.path // "") | test("^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$") then null
+       why: (if .latest_run.conclusion == "startup_failure" then
+               "GitHub refused to start its latest run, which left no log: the main session reads its file and the repository's Actions settings"
+             elif (.path // "") | test("^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$") then null
              else "no workflow file in .github/workflows: the main session reads it itself with ./scripts/failed-log.sh" end)}];
 
 def majors($r; $shared):

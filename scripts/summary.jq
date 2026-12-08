@@ -12,9 +12,9 @@
 # - Waits for you: kogut's PRs for the owner to review or take over, Dependabot
 #   PRs ready by the gate, answered tasks and feature plans, and what only the
 #   owner can do: replace a token a workflow was refused, rotate an old secret.
-# - Red: red workflows on the default branch (Dependabot's own runs aside), as
-#   in digest.jq, critical and high alerts, and PRs with red checks that the
-#   cooldown list does not already show.
+# - Red: red workflows on the default branch (Dependabot's own runs aside) and
+#   workflows GitHub refuses to start, as in digest.jq, critical and high
+#   alerts, and PRs with red checks that the cooldown list does not already show.
 # - In cooldown: each PR the cooldown holds and when it is free, earliest first,
 #   with whatever else holds it. A kogut PR waiting for what its lockfile locks
 #   is here too, since it is not the owner's to review yet.
@@ -48,6 +48,8 @@ def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.ki
 | [$read[] | .name as $n | .url as $u | (.default_branch // "the default branch") as $b | (.alerts.by_severity // {}) as $s
     | ([.ci_failing[] | select(.path | startswith("dynamic/dependabot/") | not)
          | "\($n) [\(.name)](\(.latest_run.url)): red on \($b), \(.failing_streak) in a row\(red_cause)"]
+     + [(.ci_startup.workflows // [])[] | select(.flagged)
+         | "\($n) [\(.name)](\(.latest_run.url)): GitHub refuses to start it, \(.streak) in a row since \(.since[0:10])"]
      + [[("critical", "high") as $k | select(($s[$k] // 0) > 0) | "\($s[$k]) \($k)"]
          | select(. != []) | "\($n) [\(join(", ")) alerts](\($u)/security/dependabot)"]
      + [.dependabot_prs[] | select(.checks == "red" and .in_cooldown != true) | "\($n) \(link): Dependabot's PR, checks red"]

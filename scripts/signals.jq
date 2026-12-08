@@ -760,6 +760,105 @@ def secrets_signal($p):
         | sort_by(-(.age_days // 0), .name))
     };
 
+# What holds back a workflow whose latest run GitHub refused to start.
+def cannot_start:
+  "GitHub refused to start its latest run (startup_failure), and a retry or a run started by hand is refused the same way: the workflow file or the repository's Actions settings has to change";
+
+# Workflows GitHub refuses to start (startup_failure), read from each one's runs
+# on every branch and from every event, newest first. ci_failing reads only the
+# default branch, where a refused pull_request_target run on a PR's branch never
+# shows: Dependabot auto-merge in ephemeral-k8s-test-envs was refused on every
+# PR from 5 Dec 2026, unseen for three days.
+# The streak is the refusals since the last run that started (passed, failed or
+# timed out). A skipped or cancelled run says nothing, as in health: a job
+# skipped by its `if` may come from a PR's own version of the file. The runs of
+# a PR's branch read that branch's file, so refusals there alone are that PR's
+# business, as a red PR is; a streak is the repository's (`scope`) when one of
+# its runs read the default branch's file, on that branch or from
+# pull_request_target, or when it reaches two branches, which one PR's file
+# cannot explain. Like a red workflow, it becomes a finding (`flagged`) at two
+# in a row, or at one left for a day, which a workflow that runs weekly needs.
+# A refusal is not retried: a retry, or a run started by hand, is refused the
+# same way. Branch names are not kept, since a fork names its own.
+def startup_signal($r):
+  ($r.startup // {status: "unavailable", runs: {}}) as $s
+  | {
+      status: $s.status,
+      workflows: [$r.workflows[] | select(.state == "active" and (.path | startswith(".github/workflows/"))) | . as $w
+        | ($s.runs[$w.id | tostring] // [])
+        | map(select(.status == "completed" and (.conclusion | IN("success", "failure", "timed_out", "startup_failure"))))
+        | sort_by(.created_at, .id) | reverse
+        | . as $said
+        | ((map(.conclusion == "startup_failure") | index(false)) // ($said | length)) as $n
+        | select($n > 0)
+        | $said[:$n] as $streak
+        | ([$streak[].head_branch] | unique | length) as $branches
+        | (any($streak[]; .head_branch == $r.repo.default_branch or .event == "pull_request_target")
+            or $branches >= 2) as $wide
+        | ($streak[-1].created_at) as $since
+        | {
+            id: $w.id, name: $w.name, path: $w.path,
+            action: null,
+            held: cannot_start,
+            streak: $n,
+            of_runs: ($said | length),
+            since: $since,
+            last_started_at: ($said[$n].created_at // null),
+            branches: $branches,
+            events: ([$streak[].event | select(type == "string" and test("^[a-z_]+$"))] | unique),
+            latest_run: ($streak[0] | {id, event, created_at, url}),
+            scope: (if $wide then "repository" else "branch" end),
+            flagged: ($wide and ($n >= 2 or ($since | days_since) >= 1))
+          }]
+    };
+
+# The Node majors the default branch's docs state as requirements, against the
+# pin. collect.sh keeps only numbers of the text (doc-node.jq): per file, each
+# major and whether its line names the pin file (`pin`). A major is stale
+# (`stale[]`) when it is not the pin's line and the line names the pin file,
+# or it is above the pin, which the pin does not meet, or no `engines.node`
+# allows it. So "Node.js 22.12+ (pinned in .nvmrc)" next to a pin of 26 is
+# stale whatever engines says, while flakemetry's "Node 22.18 or later" next to
+# engines >=22.18 is the floor the project supports, as an engines kogut
+# cannot read is never a conflict. Nothing is judged (`judged`) when the docs
+# or the pin could not be read, and then an open issue stays open. A repository
+# without a pin, or whose pin names no fixed line, has nothing to judge.
+def docs_signal($rt):
+  (.docs // {status: "unavailable", files: [], read: 0, skipped: 0}) as $d
+  | ($rt.line) as $line
+  | ($rt.engines) as $engines
+  | (if $engines == null then null else $engines | engine_sets end) as $sets
+  | ($d.status == "ok" and .runtime.read_error == false) as $judged
+  | {
+      status: $d.status,
+      read: ($d.read // 0),
+      skipped: ($d.skipped // 0),
+      judged: $judged,
+      pin_file: $rt.file,
+      line: $line,
+      stale: (if $judged and $line != null then
+          [$d.files[]? | {path, majors: ([.node[]? | select(.major != $line and (.pin or .major > $line
+              or $engines == null
+              or ($sets != null and (. as $s | any($sets[]; set_allows([$s.major, 0, 0]; [$s.major, 999999, 999999])) | not))))
+            | .major] | unique)}
+            | select(.majors != [])]
+        else [] end)
+    };
+
+# The social preview, rendered from .github/assets/social-preview.html into
+# social-preview.png: when the page's last commit is newer than the image's,
+# the image may show what the page no longer says. Without both files there is
+# nothing to judge, and a failed read (`status`) keeps an open issue open.
+def social_preview_signal:
+  (.social_preview // {status: "unavailable"}) as $s
+  | {
+      status: $s.status,
+      html_at: ($s.html_at // null),
+      png_at: ($s.png_at // null),
+      stale: ($s.status == "ok" and $s.html == true and $s.png == true
+        and ($s.html_at | type) == "string" and ($s.png_at | type) == "string" and $s.html_at > $s.png_at)
+    };
+
 # What kogut tracks as issues, one per finding. The key stays the same from one
 # run to the next, so a finding's issue is updated instead of opened again, and
 # closed once the finding is gone. An `auto` finding gets its issue without the
@@ -779,6 +878,10 @@ def findings:
         | {key: "ci:\(.path)", kind: "ci", auto: true,
            title: "CI: \(.name) is failing on \($r.default_branch)",
            facts: {workflow: .name, path, failing_streak, of_runs, last_success_at, latest_run}}),
+      ($r.ci_startup.workflows[] | select(.flagged)
+        | {key: "ci:startup:\(.path)", kind: "ci-startup", auto: true,
+           title: "CI: \(.name) cannot start",
+           facts: {workflow: .name, path, streak, of_runs, since, last_started_at, branches, events, latest_run}}),
       ($r.workflows_disabled[]
         | {key: "workflow-disabled:\(.path)", kind: "workflow-disabled", auto: true,
            title: "CI: \(.name) is disabled",
@@ -800,6 +903,16 @@ def findings:
            title: (if .phase == "eol" then "Runtime: Node \(.line) is past its end of life"
                    else "Runtime: Node \(.line) in \(.file) is outside engines" end),
            facts: {file, pin, line, phase, since, active_lts, engines, conflict}}),
+      ($r.docs | select(.stale != [])
+        | ([.stale[].majors[]] | unique | map("\(.)") | and_list) as $majors
+        | {key: "docs:node", kind: "docs-node", auto: true,
+           title: (if (.stale | length) == 1 then "Docs: \(.stale[0].path) names Node \($majors), but \(.pin_file) pins \(.line)"
+                   else "Docs: \(.stale | length) files name Node \($majors), but \(.pin_file) pins \(.line)" end),
+           facts: {pin_file, line, engines: $r.runtime.engines, files: .stale}}),
+      ($r.social_preview | select(.stale)
+        | {key: "docs:social-preview", kind: "docs-social-preview", auto: true,
+           title: "Docs: the social preview is older than the page it is rendered from",
+           facts: {html_at, png_at}}),
       ([$r.secrets.items[] | select(.stale)] as $stale
         | if $stale == [] then empty else
             {key: "secrets:age", kind: "secrets", auto: true,
@@ -875,15 +988,19 @@ def ci_action($w; $runs; $head_sha; $app; $p):
         else "the last run was on an older commit, so it says nothing about the current head" end)}
     else null end;
 
-# The rules above, and what holds them back. A refused token fails the same way
-# however often it runs, and so does an update Dependabot cannot make. A workflow with a cron and cancel-in-progress kills a
+# The rules above, and what holds them back. A run GitHub refused to start has
+# no jobs to retry, and a run started by hand is refused like it. A refused
+# token fails the same way however often it runs, and so does an update
+# Dependabot cannot make. A workflow with a cron and cancel-in-progress kills a
 # run started by hand when its schedule fires on the same ref, and GitHub delays
 # crons by hours, so no clock says when that is. A day on the default branch does
 # not depend on the delay: a daily schedule has covered the head by then, and then
 # the run on the head decides. It goes by the head's date, so without one it waits.
 def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
   ci_action($w; $runs; $head_sha; $app; $p) as $action
-  | if $w.cause.kind == "credentials" then
+  | if $w.health.latest.conclusion == "startup_failure" then
+      {action: null, held: cannot_start}
+    elif $w.cause.kind == "credentials" then
       {action: null, held: "the run failed on a refused token (\($w.cause.signature)), and a retry cannot fix that: the owner has to replace it"}
     elif $w.cause.kind == "dependabot" then
       {action: null, held: "Dependabot could not make the update (\($w.cause.signature)), and a retry gives the same answer: a fix that lifts the package clears it"}
@@ -912,6 +1029,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         | dependabot_pr($required; $r.alerts.items // []; $p)
           + dependabot_command($owner; $r.repo.last_commit_at)]
         | split_majors | split_lockstep | map(.ready_to_merge = (.blockers == []))) as $dependabot
+    | runtime_signal($node_schedule) as $runtime
     | {
         name,
         url: .repo.html_url,
@@ -934,6 +1052,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         ci_flaky: [$active[] | select(.health.streak == 0 and .health.failures > 0) | {
           name, path, failures: .health.failures, of_runs: .health.total
         }],
+        ci_startup: startup_signal($r),
         # GitHub disables a scheduled workflow after 60 days without activity;
         # one the owner disabled stays as it is.
         workflows_disabled: [.workflows[] | select(.state != "active") | {id, name, path, state,
@@ -941,7 +1060,9 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
             {name: "enable", reason: "GitHub disabled it after 60 days without activity"} else null end)}],
         alerts: ((.alerts.items | alert_summary)
           + {uncovered: ($dependabot | uncovered_packages($r.alerts.items // []))}),
-        runtime: runtime_signal($node_schedule),
+        runtime: $runtime,
+        docs: docs_signal($runtime),
+        social_preview: social_preview_signal,
         secrets: secrets_signal($p),
         hygiene: {
           required_checks: $required,
