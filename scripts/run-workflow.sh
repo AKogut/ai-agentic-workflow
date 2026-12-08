@@ -37,6 +37,13 @@
 # run had: for Dependabot's a read-only token and no Actions secrets, for
 # kogut's what its first attempt already ran with. So the cooldown does not
 # hold a retry.
+# A retry also runs every job that depends on the failed ones, so a workflow
+# that deploys to Pages would upload a second `github-pages` artifact. A run the
+# rules hold back (`retry_held`: Pages, a file that could not be read, a workflow
+# they cannot place) is refused with the reason. The rules read the workflow's
+# file on the default branch, and a PR's run uses the file at its head, so that
+# file is read too, and one that deploys to Pages there, or a read that fails,
+# stops the retry.
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -140,9 +147,10 @@ if [ -n "$pr" ]; then
   error="$(jq -r '.error // empty' <<<"$verdict")"
   [ -z "$error" ] || die "$repo #$pr: $error"
   if [ "$action" = rerun ]; then
+    held="$(jq -r '[.retry_held[]? | "run \(.run) of \(.workflow // "a workflow kogut cannot name"), as \(.reason)"] | join("; ")' <<<"$verdict")"
     [ "$(jq -r '.retry // empty' <<<"$verdict")" != "" ] ||
       die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), $(jq -r 'if has("needs") then "needs: \(.needs)" else "command: \(.command.name // "none")" end
-        + if .timeline_unread == true then ", its head commit and comments could not be read: try again" else "" end' <<<"$verdict"))"
+        + if .timeline_unread == true then ", its head commit and comments could not be read: try again" else "" end' <<<"$verdict"))${held:+, and hold back $held}"
   elif [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
     die "$repo #$pr is still in its cooldown: a run on its branch has the repository's secrets"
   fi
@@ -167,14 +175,24 @@ if [ -n "$pr" ]; then
   bot="$(kogut_app_bot)"
 
   if [ "$action" = rerun ]; then
-    failed="$(gh api "repos/$full/actions/workflows/$id/runs?head_sha=$head&per_page=100" \
-      --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]' |
-      jq -c --argjson named "$(jq -c '.retry.runs' <<<"$verdict")" '[.[] | select(.id as $id | $named | index($id))]')"
+    # The workflow's runs on the head, by its id, so a run the rules hold back is
+    # known here even when they could not tell which workflow it belongs to.
+    runs="$(gh api "repos/$full/actions/workflows/$id/runs?head_sha=$head&per_page=100" \
+      --jq '[.workflow_runs[] | {id, status, conclusion, run_attempt}]')"
+    held="$(jq -r --argjson runs "$runs" \
+      '[.retry_held[]? | select(.run as $id | any($runs[]; .id == $id)) | "run \(.run), as \(.reason)"] | join("; ")' <<<"$verdict")"
+    [ -z "$held" ] || die "$repo #$pr: the rules hold $name back from a retry on ${head:0:7}: $held"
+    failed="$(jq -c --argjson named "$(jq -c '.retry.runs' <<<"$verdict")" '[.[] | select(.id as $id | $named | index($id))]' <<<"$runs")"
     [ "$(jq 'length' <<<"$failed")" -gt 0 ] || die "$repo #$pr: $name has no failed run on ${head:0:7}"
     jq -e 'all(.[]; .status == "completed")' <<<"$failed" >/dev/null ||
       die "$repo #$pr: $name is already running on ${head:0:7}"
     jq -e 'all(.[]; .run_attempt == 1)' <<<"$failed" >/dev/null ||
       die "$repo #$pr: $name was already retried on ${head:0:7}, so this is the owner's call"
+    # The rules judged the file on the default branch; the run used the PR's.
+    read_workflow "$head"
+    if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' "$tmp/workflow"; then
+      die "$repo #$pr: $path deploys to Pages at ${head:0:7}, so a retry would run its Pages jobs again and add a second artifact of the same name"
+    fi
 
     # Checked before use: an empty GH_TOKEN would make gh act as the owner.
     token="$(kogut_app_token "$repo" '{"actions":"write"}')"

@@ -36,7 +36,7 @@
 
 What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
 
-| **82** | **90** | **46** | **66** | **841** |
+| **82** | **90** | **46** | **66** | **858** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
@@ -283,7 +283,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `run-workflow.sh <repo> <workflow file> <rerun\|dispatch\|enable>` | Retries a red workflow's failed jobs, starts it at the current head, or turns a disabled one back on, as `action` in the signals says |
 | `run-workflow.sh <repo> <workflow file> dispatch --pr <n>` | Runs a workflow on the branch of a Dependabot or kogut PR, for a check the PR does not get. A Dependabot PR must be past its cooldown |
 | `run-workflow.sh <repo> <workflow file> dispatch [--pr <n>] --input <name>=<value>` | Passes an input to either dispatch, only a choice input the workflow file declares at the ref it starts, with a value among the options it lists. `--input` may be given once per input |
-| `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red PR of Dependabot's or kogut's, only a run `retry` names and only once per head |
+| `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red PR of Dependabot's or kogut's, only a run `retry` names and only once per head, and never one of a workflow that deploys to Pages |
 | `issues.sh [repo ...]` | Opens, updates and closes kogut's issues, one per finding |
 | `fix-start.sh <repo> <slug>` | Starts a fix: a worktree at the default branch, one per repository at a time |
 | `fix-start.sh <repo> --pr <number> [--refresh]` | Starts a follow-up to one of kogut's PRs. `--refresh` merges the base in, for a PR in conflict |
@@ -407,7 +407,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Unattended:** a permission hook answers every prompt, refuses the critical ones and kogut's own agents, so a run finishes without me
 - [x] **Ideas:** a scout per repository proposes ideas as issues, and only my label sends one to the feature lane
 - [x] **Worktrees for parallel sessions:** each session works in its own worktree, and all of them share one run state
-- [x] **Pages deploys:** a workflow that deploys to GitHub Pages is never retried, because a retry uploads a second artifact; it is started afresh
+- [x] **Pages deploys:** a workflow that deploys to GitHub Pages is never retried, on the default branch or on a PR, because a retry uploads a second artifact; on the default branch it is started afresh
 - [x] **Retrying a red Dependabot PR:** the failed run of a red Dependabot PR is retried once per head, when the failure does not come from the update
 - [x] **Retrying its own red PR:** the same single retry for a kogut PR whose failure the change did not cause, where a commit would fix nothing
 - [x] **A guard on every call:** a hook that keeps secrets, tokens and other hosts out of the model's reach in every session, App tokens narrowed to each action, and every action in the portfolio's CI pinned to a commit

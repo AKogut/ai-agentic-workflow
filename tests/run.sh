@@ -116,6 +116,67 @@ check "a PR whose timeline was read, or a snapshot from before the flag, is judg
   '[pr("epsilon"; 60), pr("alpha"; 3) | .timeline_unread] == [false, false]'
 
 echo
+echo "retries on a PR: Pages and workflow files"
+# Each red PR fails in one or two workflows of the repository "pages": CI (read
+# whole), Report (deploys to Pages), Docs (its latest run on main failed on a
+# Pages deploy), Nightly (file unread), CodeQL (GitHub's own), two named Lint,
+# Smoke (no file on main) and Old (disabled). #20 to #23 are kogut's.
+pr_retry="$(KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq tests/fixtures/pr-retry.json)"
+pr_retry_of() { # a jq filter over the fixture; the digest of the result
+  jq "$1" tests/fixtures/pr-retry.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+check "a run of a workflow read whole that does not deploy to Pages is still retried, once per run" \
+  '[pr("pages"; 1), pr_k("pages"; 20) | {runs: .retry.runs, retry_held}] == [{runs: [101], retry_held: []}, {runs: [120], retry_held: []}]' \
+  "$pr_retry"
+check "a run of a workflow that deploys to Pages is not retried, and says why" \
+  '[pr("pages"; 2), pr_k("pages"; 21) | .retry == null and .retry_held == [{run: (.number + 100), workflow: "Report",
+     path: ".github/workflows/report.yml", reason: "it deploys to Pages, so a retry would run its Pages jobs again and add a second artifact of the same name"}]]
+     == [true, true]' \
+  "$pr_retry"
+check "a run whose workflow last failed on main on a Pages deploy is not retried, though its file shows none" \
+  '[pr("pages"; 3), pr_k("pages"; 23) | .retry == null and (.retry_held | length == 1 and (.[0] | .workflow == "Docs"
+     and (.reason | startswith("its latest run on the default branch failed on a Pages deploy (pages-artifact-missing)"))))]
+     == [true, true]' \
+  "$pr_retry"
+check "a run whose workflow file could not be read is not retried, and says why" \
+  'pr("pages"; 4) | .retry == null and .retry_held == [{run: 104, workflow: "Nightly", path: ".github/workflows/nightly.yml",
+     reason: "its workflow file could not be read on the default branch, so kogut cannot tell whether it deploys to Pages"}]' \
+  "$pr_retry"
+check "a PR red in two workflows retries the safe run and holds back the other" \
+  '[pr("pages"; 5), pr_k("pages"; 22) | {runs: .retry.runs, held: [.retry_held[] | {run, workflow}]}]
+     == [{runs: [105], held: [{run: 106, workflow: "Report"}]}, {runs: [122], held: [{run: 123, workflow: "Nightly"}]}]' \
+  "$pr_retry"
+check "a run kogut cannot place on one workflow is not retried: two of the name, none of it, or no name" \
+  '[pr("pages"; 7, 9, 10) | .retry == null and (.retry_held[0] | .path == null)] == [true, true, true]
+     and ([pr("pages"; 7, 9, 10) | .retry_held[0].reason]
+       == ["2 workflows are named Lint, so kogut cannot tell which one ran it",
+           "no workflow of the repository is named Preview, so kogut cannot tell whether a retry would deploy to Pages again",
+           "kogut cannot tell which workflow ran it, so not whether a retry would deploy to Pages again"])' \
+  "$pr_retry"
+check "GitHub's own workflow, a file not on main and a disabled workflow are not retried either" \
+  '[pr("pages"; 6, 8, 11) | .retry == null and (.retry_held | length == 1)] == [true, true, true]
+     and ([pr("pages"; 6, 8, 11) | .retry_held[0].reason | split(",")[0]]
+       == ["it is one of GitHub'"'"'s own workflows", "its workflow file is not on the default branch", "its workflow is not active"])' \
+  "$pr_retry"
+check "a PR a command would move has no retry, and holds nothing back either" \
+  'pr("pages"; 12) | .command.name == "rebase" and .retry == null and .retry_held == []' \
+  "$pr_retry"
+check "a snapshot from before pages and file names every failed run, as before" \
+  '[(.repos[0].dependabot_prs + .repos[0].kogut_prs)[] | select(.number != 12) | {number, runs: .retry.runs, held: .retry_held}]
+     == ([[1, [101]], [2, [102]], [3, [103]], [4, [104]], [5, [105, 106]], [6, [107]], [7, [108]], [8, [109]], [9, [110]],
+          [10, [111]], [11, [112]], [20, [120]], [21, [121]], [22, [122, 123]], [23, [124]]]
+         | map({number: .[0], runs: .[1], held: []}))' \
+  "$(pr_retry_of '(.repos[].workflows[]) |= del(.file, .pages, .cause)')"
+check "in such a snapshot a failed Pages deploy still holds its workflow back, and the rest is retried as before" \
+  '[pr("pages"; 3), pr_k("pages"; 23) | .retry == null and .retry_held[0].workflow == "Docs"] == [true, true]
+     and ([pr("pages"; 2, 4, 7, 10) | .retry_held == [] and (.retry.runs | length == 1)] == [true, true, true, true])' \
+  "$(pr_retry_of '(.repos[].workflows[]) |= del(.file, .pages)')"
+check "a snapshot with pages but without file holds a Pages workflow, and retries a run it cannot place" \
+  '(pr("pages"; 2) | .retry == null and (.retry_held[0].reason | startswith("it deploys to Pages")))
+     and ([pr("pages"; 4, 7, 9, 10) | .retry_held == []] == [true, true, true, true])' \
+  "$(pr_retry_of '(.repos[].workflows[]) |= del(.file)')"
+
+echo
 echo "branches to prune"
 branches="$(KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq tests/fixtures/branches.json)"
 b_helpers='def b: .repos[0].branches; def kept($n): b.kept[] | select(.name == $n);'
@@ -354,13 +415,20 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # run-workflow.sh in a copy, with the collection, the App's token and gh faked.
 # The rules start the red workflow ios.yml again at the head of main, and kogut's
 # PR #9 is open on kogut/xcode. gh serves the workflow file from RW_FILE, or
-# fails as RW_READ says, and keeps the body of a dispatch.
+# fails as RW_READ says, and keeps the body of a dispatch. With RW_SNAPSHOT the
+# collection is that snapshot instead, as signals.jq judges it, and gh lists
+# RW_RUNS as a workflow's runs on a PR's head.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
 cp -R scripts kogut.config.json "$rw_dir/"
 echo 'kogut_app_token() { echo test-token; }' >>"$rw_dir/scripts/lib.sh"
 cat >"$rw_dir/scripts/collect.sh" <<'EOF'
 #!/usr/bin/env bash
+if [ -n "${RW_SNAPSHOT:-}" ]; then
+  cp "$RW_SNAPSHOT" "$KOGUT_STATE"
+  KOGUT_NOW=2026-10-30T12:00:00Z jq -f "$(dirname "$0")/signals.jq" "$KOGUT_STATE"
+  exit
+fi
 echo '{"repos": [{"name": "mobile-task-manager-automation",
   "workflows": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "state": "active"}]}]}' >"$KOGUT_STATE"
 echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "default_branch": "main",
@@ -381,8 +449,9 @@ case "$*" in
       missing) echo '{"message": "Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     esac
     cat "$RW_FILE" ;;
-  *"/pulls/9/files"*) echo app/package.json ;;
-  *"/runs?head_sha="*) echo '[]' ;;
+  *"/pulls/"*"/files"*) echo app/package.json ;;
+  *"/runs?head_sha="*) echo "${RW_RUNS:-[]}" ;;
+  *"/rerun-failed-jobs"*) ;;
   *"/dispatches"*) cat >"$RW_DIR/body" ;;
   *) echo "gh: unexpected $*" >&2; exit 1 ;;
 esac
@@ -498,6 +567,43 @@ check "a red Dependabot PR whose timeline could not be read is not retried, and 
 check "an input name GitHub would not take is refused" \
   "$refused"' and .gh == "" and (.out | contains("not an input name: run ner"))' \
   "$(rw_run choice.yml dispatch --input 'run ner=x')"
+
+# A retry on a PR, as signals.jq judges tests/fixtures/pr-retry.json under this
+# repository's name: the file gh serves at the PR's head, the workflow's runs it
+# lists there, then the workflow and the rest of the call.
+jq '.repos[0].name = "mobile-task-manager-automation"' tests/fixtures/pr-retry.json >"$rw_dir/pr-retry.json"
+printf 'on:\n  pull_request:\njobs:\n  report:\n    steps:\n      - uses: actions/upload-pages-artifact@v4\n' >"$rw_dir/wf/pages.yml"
+rr_run() {
+  local status=0 out file="$rw_dir/wf/$1" runs="$2"
+  shift 2
+  : >"$rw_dir/gh.log"
+  out="$(env -u GH_TOKEN RW_DIR="$rw_dir" RW_FILE="$file" RW_RUNS="$runs" RW_SNAPSHOT="$rw_dir/pr-retry.json" \
+    KOGUT_HOLD_FILE=/nonexistent PATH="$rw_dir/bin:$PATH" \
+    "$rw_dir/scripts/run-workflow.sh" mobile-task-manager-automation "$@" 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" --rawfile gh "$rw_dir/gh.log" '{$status, $out, $gh}'
+}
+failed_run() { jq -cn --argjson id "$1" '[{id: $id, status: "completed", conclusion: "failure", run_attempt: 1}]'; }
+not_retried='.status != 0 and (.gh | contains("rerun-failed-jobs") | not)'
+check "a PR's run the rules hold back for Pages is refused with the reason, and nothing is retried" \
+  "$not_retried"' and (.out | contains("#5: the rules hold Report back from a retry on 0000000: run 106, as it deploys to Pages"))' \
+  "$(rr_run push.yml "$(failed_run 106)" .github/workflows/report.yml rerun --pr 5)"
+check "with every failed run held back, the refusal names each and why" \
+  "$not_retried"' and (.out | contains("#2: the rules call for no retry (checks: red, command: none), and hold back run 102 of Report, as it deploys to Pages"))' \
+  "$(rr_run push.yml '[]' .github/workflows/report.yml rerun --pr 2)"
+check "a kogut PR's run whose workflow file could not be read is refused too" \
+  "$not_retried"' and (.out | contains("#22: the rules hold Nightly back from a retry on 0000000: run 123, as its workflow file could not be read"))' \
+  "$(rr_run push.yml "$(failed_run 123)" .github/workflows/nightly.yml rerun --pr 22)"
+check "the run the rules name is retried, and only that one, as the App, after its file at the head was read" \
+  '.status == 0 and ([.gh | split("\n")[] | select(contains("rerun-failed-jobs"))]
+     | length == 1 and all(startswith("test-token ") and contains("/actions/runs/105/")))
+   and (.gh | contains("contents/.github/workflows/ci.yml?ref=0000000000000000000000000000000000000005"))' \
+  "$(rr_run push.yml "$(failed_run 105)" .github/workflows/ci.yml rerun --pr 5)"
+check "a workflow that deploys to Pages at the PR's head is not retried, though its file on main does not" \
+  "$not_retried"' and (.out | contains("#5: .github/workflows/ci.yml deploys to Pages at 0000000"))' \
+  "$(rr_run pages.yml "$(failed_run 105)" .github/workflows/ci.yml rerun --pr 5)"
+check "a read of the file at the PR's head that fails stops the retry" \
+  "$not_retried"' and (.out | contains("could not read mobile-task-manager-automation .github/workflows/ci.yml on 0000000000000000000000000000000000000005"))' \
+  "$(RW_READ=fail rr_run push.yml "$(failed_run 105)" .github/workflows/ci.yml rerun --pr 5)"
 rm -rf "$rw_dir"
 
 # dispatch-inputs.awk on its own: what it reads, and the forms it refuses.
@@ -2951,12 +3057,12 @@ check "and only a PR whose timeline was read gets its command" \
     KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
   done | jq -cs .)"
 # Twelve open kogut PRs, more than a list that carries their timelines may hold,
-# each red on a failed Actions run. The twelfth has a follow-up commit and the
-# owner's review after it.
+# each red on a failed run of CI, whose file on main is read whole. The twelfth
+# has a follow-up commit and the owner's review after it.
 nc_kogut='.responses.prs = [range(1; 13) | {number: ., title: "fix: thing \(.)", body: "", author: {login: "app/kogut-agent"},
     isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
     statusCheckRollup: [{name: "ci", conclusion: "FAILURE", completedAt: "2026-11-02T00:00:00Z",
-      detailsUrl: "https://github.com/example/flakemetry/actions/runs/\(700 + .)/job/1"}],
+      detailsUrl: "https://github.com/example/flakemetry/actions/runs/\(700 + .)/job/1", workflowName: "CI"}],
     headRefName: "kogut/thing-\(.)", headRefOid: ("\(. % 10)" * 40), baseRefName: "main",
     url: "https://github.com/example/flakemetry/pull/\(.)"}]
   | .responses.kogut_prs = [range(1; 13) | {number: ., baseRefOid: ("a" * 40), headRefOid: ("\(. % 10)" * 40),
@@ -2964,7 +3070,8 @@ nc_kogut='.responses.prs = [range(1; 13) | {number: ., title: "fix: thing \(.)",
       + (if . == 12 then [{committedDate: "2026-11-02T00:00:00Z", authors: [{login: "kogut-agent[bot]"}]}] else [] end)),
     reviews: (if . == 12 then [{author: {login: "AKogut"}, state: "CHANGES_REQUESTED", submittedAt: "2026-11-03T00:00:00Z",
       body: "Rename it."}] else [] end),
-    comments: []}]'
+    comments: []}]
+  | .responses.workflow_file = "on:\n  pull_request:\n"'
 nc_kogut_read="$(nc_collect "$nc_kogut")"
 nc_kogut_failed="$(FAKE_KOGUT_FAIL=yes nc_collect "$nc_kogut")"
 nc_kogut_missing="$(nc_collect "$nc_kogut"' | .responses.kogut_prs |= map(select(.number != 5))')"
