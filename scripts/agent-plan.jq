@@ -1,4 +1,5 @@
 include "ideas" {search: "./"};
+include "verdicts" {search: "./"};
 
 def rank:
   if .role == "ci-doctor" then 0
@@ -23,7 +24,7 @@ def majors($r; $shared):
     | select(.bump == null or ((.bump.package + "@" + .bump.to) | IN($shared[]) | not))]
   | group_by([.number] + (.belongs_with // []) | min)
   | map({role: "upgrade-reviewer", key: "\($r)#\(map(.number) | min)", package: null, to: null,
-         prs: map({repo: $r, number, url}), writes: false});
+         prs: map({repo: $r, number, url, fingerprint: major_fingerprint($r)}), writes: false});
 
 def fixers($r; $mode):
   (if $mode == "sweep" then
@@ -55,14 +56,19 @@ if .mode == "ideas" then scouts else
 .mode as $mode | .holds as $holds | .busy as $busy | .limit as $limit
 | [(.shared_updates // [])[] | "\(.package)@\(.to)"] as $shared
 | [.repos[] | select(.error | not)] as $repos
+# Each PR of an upgrade review carries its fingerprint. A review whose every PR
+# has a verdict recorded under that fingerprint within policy.verdict_days is
+# reused, in `reused`, and starts no reviewer (verdicts.jq).
+| (.verdicts // []) as $store | .verdict_days as $days | clock as $now
 | (if $mode == "tasks" then [] else
      [(.shared_updates // [])[]
        | {role: "upgrade-reviewer", key: "\(.package)@\(.to)", package, to, writes: false}
-         + ([.prs[] | select($holds[.repo] | not) | {repo, number, url}] as $free
+         + ([.prs[] | select($holds[.repo] | not) | {repo, number, url, fingerprint: shared_fingerprint}] as $free
             | if $free == [] then {prs: [.prs[] | {repo, number, url}], why: "on hold"} else {prs: $free, why: null} end)]
      + [$repos[] | .name as $r | (doctors($r) + majors($r; $shared))[]
          | . + {why: (if $holds[$r] then "on hold" else .why end)}]
-   end) as $readers
+   end
+   | map(. + {reused: (if .why == null then reuse($store; $days; $now) else null end)})) as $readers
 | [$repos[] | .name as $r | fixers($r; $mode) | select(. != [])
     | if $holds[$r] then map(. + {why: "on hold"})[]
       else
@@ -74,9 +80,10 @@ if .mode == "ideas" then scouts else
       end] as $fixers
 | ([$fixers[] | select(.why == null)] | order) as $free
 | {
-    run: (([$readers[] | select(.why == null)] + $free[:$limit]) | order | map(del(.why, .auto))),
+    run: (([$readers[] | select(.why == null and .reused == null)] + $free[:$limit]) | order | map(del(.why, .auto, .reused))),
     waiting: (($free[$limit:] | map(. + {why: "over the limit of \($limit) per run"}))
-      + [$readers[], $fixers[] | select(.why != null)] | map(del(.auto))),
+      + [$readers[], $fixers[] | select(.why != null)] | map(del(.auto, .reused))),
+    reused: ([$readers[] | .reused // empty] | sort_by(.key)),
     limit: $limit
   }
 end

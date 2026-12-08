@@ -1163,6 +1163,63 @@ check "a sweep starts every role, and says how many may run at once" \
   '([.run[] | [.role, .lane]] == [["ci-doctor", null], ["upgrade-reviewer", null], ["fixer", "follow-up"], ["fixer", "task"], ["fixer", "feature"]]) and .limit == 3' \
   "$(plan_of '{mode: "sweep", repos: '"$every"', holds: {}, busy: {}, limit: 3}')"
 
+echo
+echo "agents: verdicts kept between runs"
+# x 2.0.0 in a#1 from 1.0.0 and in b#7 from 1.5.0, and a review of it recorded
+# a day before the clock.
+shared_from='{package: "x", to: "2.0.0", prs: [{repo: "a", number: 1, url: "p1", from: "1.0.0"}, {repo: "b", number: 7, url: "p7", from: "1.5.0"}]}'
+kept='def v($r; $n; $f; $verdict): {repo: $r, number: $n, fingerprint: ({repo: $r, number: $n} + $f), verdict: $verdict, affected: [], reason: "checked"};
+      def kept($at; $prs): {key: "x@2.0.0", judged_at: $at, breaking: ["y is gone"], prs: $prs};
+      def both: [v("a"; 1; {from: "1.0.0"}; "merge"), v("b"; 7; {from: "1.5.0"}; "owner")];
+      def day: "2026-10-29T12:00:00Z";'
+kept_plan() {
+  KOGUT_NOW=2026-10-30T12:00:00Z plan_of "$kept"' {mode: "sweep", shared_updates: ['"$shared_from"'], repos: '"$both"',
+    holds: {}, busy: {}, limit: 3, verdict_days: 7, verdicts: []} + ('"$1"')'
+}
+check "each PR of a review carries its fingerprint: where a shared update starts from in it" \
+  '(.run[0].prs | map(.fingerprint)) == [{repo: "a", number: 1, from: "1.0.0"}, {repo: "b", number: 7, from: "1.5.0"}] and .reused == []' \
+  "$(kept_plan '{}')"
+check "a review recorded for the same update in the same PRs is reused, and starts no reviewer" \
+  '.run == [] and .waiting == [] and .reused == [{key: "x@2.0.0", package: "x", to: "2.0.0", judged_at: "2026-10-29T12:00:00Z",
+     breaking: ["y is gone"], verdicts: [{repo: "a", number: 1, url: "p1", verdict: "merge", affected: [], reason: "checked"},
+       {repo: "b", number: 7, url: "p7", verdict: "owner", affected: [], reason: "checked"}]}]' \
+  "$(kept_plan '{verdicts: [kept(day; both)]}')"
+check "a PR that now takes the package from another version sends the whole review to a reviewer again" \
+  '([.run[] | [.key, [.prs[].number]]] == [["x@2.0.0", [1, 7]]]) and .reused == []' \
+  "$(kept_plan '{verdicts: [kept(day; [both[0], v("b"; 7; {from: "1.4.0"}; "owner")])]}')"
+check "so does a PR that joined the update since" \
+  '([.run[] | [.key, [.prs[].number]]] == [["x@2.0.0", [1, 7, 3]]]) and .reused == []' \
+  "$(kept_plan '{verdicts: [kept(day; both)], shared_updates: ['"$shared_from"' | .prs += [{repo: "c", number: 3, url: "p3", from: "1.0.0"}]]}')"
+check "a verdict older than policy.verdict_days is not reused" '([.run[].key] == ["x@2.0.0"]) and .reused == []' \
+  "$(kept_plan '{verdicts: [kept("2026-10-23T11:59:59Z"; both)]}')"
+check "without policy.verdict_days nothing is reused" '([.run[].key] == ["x@2.0.0"]) and .reused == []' \
+  "$(kept_plan '{verdicts: [kept(day; both)], verdict_days: null}')"
+check "another key, a date to come or unreadable, a verdict kogut does not know, or no record at all counts for nothing" \
+  '([.run[].key] == ["x@2.0.0"]) and .reused == []' \
+  "$(kept_plan '{verdicts: ["text", null, {key: "x@2.0.0"}, kept(day; both) + {key: "x@2.0.1"}, kept("2026-10-31T12:00:00Z"; both),
+     kept("yesterday"; both), kept(day; [both[0], both[1] + {verdict: "maybe"}]), kept(day; both) + {breaking: "none"}]}')"
+check "of two records, the latest that covers every PR is reused" \
+  '.reused[0].judged_at == "2026-10-29T12:00:00Z" and .reused[0].verdicts[1].reason == "newer"' \
+  "$(kept_plan '{verdicts: [kept("2026-10-28T12:00:00Z"; both), kept(day; [both[0], both[1] + {reason: "newer"}]), kept("2026-10-29T13:00:00Z"; [both[0]])]}')"
+check "a review in a repository on hold waits, and is not reused" \
+  '.run == [] and .reused == [] and ([.waiting[] | [.key, .why]] == [["x@2.0.0", "on hold"]])' \
+  "$(kept_plan '{verdicts: [kept(day; both)], holds: {a: "x", b: "x"}}')"
+major_kept='{key: "a#5", judged_at: day, breaking: [], prs: [v("a"; 5; {updates: [{package: "y", from: "1.0.0", to: "2.0.0"},
+  {package: "z", from: "1.0.0", to: "1.1.0"}]}; "merge")]}'
+major_of() {
+  KOGUT_NOW=2026-10-30T12:00:00Z plan_of "$kept"' {mode: "analyze", repos: [r("a"; {dependabot_prs: [major(5) + {head: "rebased",
+    updates: [{package: "z", from: "1.0.0", to: "1.1.0", semver: "minor"}, {package: "y", from: "1.0.0", to: "'"$1"'", semver: "major"}]}]})],
+    holds: {}, busy: {}, limit: 3, verdict_days: 7, verdicts: ['"$major_kept"']}'
+}
+check "a major is reused while its PR carries the same updates, whatever its head" \
+  '.run == [] and ([.reused[] | [.key, .package, [.verdicts[].number]]] == [["a#5", null, [5]]])' "$(major_of 2.0.0)"
+check "and is reviewed again once Dependabot takes the PR to a newer release" \
+  '([.run[] | [.key, .prs[0].fingerprint.updates]] == [["a#5", [{package: "y", from: "1.0.0", to: "2.1.0"}, {package: "z", from: "1.0.0", to: "1.1.0"}]]]) and .reused == []' \
+  "$(major_of 2.1.0)"
+check "a store file name holds no slash and never starts with a dot" \
+  '. == ["%2E.%2F..%2Fevil%401.0.0", "%2Egithub%2312", "%40scope%2Fpkg%402.0.0", "ai-flaky-test-triage%23302"]' \
+  "$(jq -cn -L scripts 'include "verdicts"; ["../../evil@1.0.0", ".github#12", "@scope/pkg@2.0.0", "ai-flaky-test-triage#302"] | map(file_name)')"
+
 plan_dir="$(mktemp -d)"
 cp -R scripts kogut.config.json "$plan_dir/"
 mkdir -p "$plan_dir/.kogut"
@@ -1175,6 +1232,107 @@ check "--state names no repository" 'contains("name none")' "$(agent_plan 2026-1
 check "an unknown mode is refused" 'contains("usage: agent-plan.sh")' "$(agent_plan 2026-10-30T12:30:00Z everything --state)"
 rm -rf "$plan_dir"
 check "the config sets a limit" '.policy.parallel_agents > 0 and (.policy.feature.repos | length) > 0' "$(cat kogut.config.json)"
+check "the config keeps upgrade verdicts for a week" '.policy.verdict_days == 7' "$(cat kogut.config.json)"
+
+# verdicts.sh records what the reviewers of the fixture's plan returned, with
+# vite renamed to a package whose name would climb out of the store as a path.
+kept_dir="$(mktemp -d)"
+kept_root="$kept_dir/root"
+kept_store="$kept_root/.kogut/verdicts"
+mkdir -p "$kept_root/.kogut"
+cp -R scripts "$kept_root/"
+jq '.owner = "example" | .repos = [("alpha", "beta", "delta", "epsilon", "gamma") | {name: ., path: "../\(.)"}]' kogut.config.json \
+  >"$kept_root/kogut.config.json"
+jq '(.repos[].prs[]? | select(.title | test("bump vite from")) | .title) |= sub("vite"; "../../evil")' tests/fixtures/state.json \
+  >"$kept_root/.kogut/state.json"
+kept_plan_at() { KOGUT_NOW="$1" KOGUT_HOLD_FILE="$kept_dir/hold.json" "$kept_root/scripts/agent-plan.sh" sweep --state 2>&1; }
+record_at() { KOGUT_NOW="$1" "$kept_root/scripts/verdicts.sh" record "$2" 2>&1 | jq -Rs .; }
+kept_files() { (cd "$kept_store" 2>/dev/null && ls -A) | jq -Rsc 'split("\n") | map(select(. != ""))'; }
+kept_plan_at 2026-10-30T12:10:00Z >"$kept_dir/plan.json"
+# The workflow's output for that plan: the shape the Workflow tool writes.
+jq 'def merge($e): [$e.prs[] | {repo, number, verdict: "merge", affected: [], reason: "nothing it uses changed"}];
+    [.run[] | . as $e | . + {review: null}
+      | if .role != "upgrade-reviewer" then . + {result: {}}
+        elif .key == "delta#26" then (. + {result: {breaking: [], verdicts: []}}), (. + {result: null})
+        elif .key == "next@16.4.3" then . + {result: {breaking: [], verdicts: [merge($e)[0],
+          {repo: "gamma", number: 5, verdict: "merge", affected: [], reason: "a PR the review was not given"}]}}
+        elif .key == "@opentelemetry/core@3.0.0" then . + {result: {breaking: ["Resource is gone"],
+          verdicts: (merge($e) | .[0].repo = "example/alpha" | .[1] += {verdict: "owner", affected: ["src/otel.ts: Resource"]})}}
+        else . + {result: {breaking: [], verdicts: merge($e)}} end]
+    | {summary: "kogut-agents", agentCount: length, logs: [], result: {refused: null, results: ., skipped: []}}' \
+  "$kept_dir/plan.json" >"$kept_dir/output.json"
+check "the fixture's plan has the reviews these checks need" \
+  '[.run[] | select(.role == "upgrade-reviewer") | .key] == ["../../evil@8.3.5", "@opentelemetry/core@3.0.0", "delta#12", "delta#14", "delta#26", "next@16.4.3"]' \
+  "$(cat "$kept_dir/plan.json")"
+check "record refuses a snapshot more than an hour old, and writes nothing" \
+  'contains("more than an hour old") and (contains("recorded") | not)' "$(record_at 2026-10-30T13:30:00Z "$kept_dir/output.json")"
+jq '(.result.results[] | select(.key == "delta#14") | .prs[0].repo) = "elsewhere"' "$kept_dir/output.json" >"$kept_dir/elsewhere.json"
+check "record refuses a repository kogut.config.json does not name, and writes nothing" \
+  'contains("not in kogut.config.json: elsewhere") and contains("nothing was recorded")' "$(record_at 2026-10-30T12:20:00Z "$kept_dir/elsewhere.json")"
+echo '{"results": "none"}' >"$kept_dir/other.json"
+check "record takes only the workflow's output" 'contains("is not the output of the kogut-agents workflow")' \
+  "$(record_at 2026-10-30T12:20:00Z "$kept_dir/other.json")"
+echo '{"refused": "args must be the plan", "results": [], "skipped": []}' >"$kept_dir/refused.json"
+check "a plan the workflow refused leaves nothing to record" 'contains("nothing to record")' \
+  "$(record_at 2026-10-30T12:20:00Z "$kept_dir/refused.json")"
+check "and none of these wrote a record" '. == []' "$(kept_files)"
+recorded_out="$(record_at 2026-10-30T12:20:00Z "$kept_dir/output.json")"
+check "record writes each review that returned verdicts, and says what it left out" \
+  'contains("recorded @opentelemetry/core@3.0.0: 2 PR(s)") and contains("recorded next@16.4.3: 1 PR(s)")
+     and contains("not recorded next@16.4.3 delta#12: no verdict") and contains("not recorded delta#26: the reviewer returned no verdicts")
+     and contains("5 review(s) recorded")' "$recorded_out"
+check "one file per key, encoded, and nothing else" \
+  '. == ["%2E.%2F..%2Fevil%408.3.5.json", "%40opentelemetry%2Fcore%403.0.0.json", "delta%2312.json", "delta%2314.json", "next%4016.4.3.json"]' \
+  "$(kept_files)"
+check "a key that would climb out of the store stays in it" '. == ["verdicts/%2E.%2F..%2Fevil%408.3.5.json"]' \
+  "$(cd "$kept_root/.kogut" && find "$kept_dir" -name '*evil*' | sed "s|^$kept_root/.kogut/||" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+check "a record keeps the key, when it was judged, the breaking changes and each PR's verdict under the snapshot's fingerprint" \
+  '. == {key: "@opentelemetry/core@3.0.0", judged_at: "2026-10-30T12:20:00Z", breaking: ["Resource is gone"], prs: [
+     {repo: "alpha", number: 2, fingerprint: {repo: "alpha", number: 2, from: "2.12.0"}, verdict: "merge", affected: [], reason: "nothing it uses changed"},
+     {repo: "delta", number: 11, fingerprint: {repo: "delta", number: 11, from: "2.12.0"}, verdict: "owner", affected: ["src/otel.ts: Resource"],
+      reason: "nothing it uses changed"}]}' \
+  "$(cat "$kept_store/%40opentelemetry%2Fcore%403.0.0.json")"
+check "a verdict for a PR the review was not given is not recorded" '[.prs[] | "\(.repo)#\(.number)"] == ["alpha#3"]' \
+  "$(cat "$kept_store/next%4016.4.3.json")"
+check "a major's record keeps every update of its PR" \
+  '.prs[0].fingerprint.updates | map(.package) == ["@opentelemetry/exporter-trace-otlp-http", "next", "typescript-eslint"]' \
+  "$(cat "$kept_store/delta%2312.json")"
+echo 'not json' >"$kept_store/broken.json"
+echo '[1, 2]' >"$kept_store/list.json"
+check "the next plan reuses each review with a verdict for every PR, ignores what it cannot read, and runs the rest" \
+  '([.reused[].key] == ["../../evil@8.3.5", "@opentelemetry/core@3.0.0", "delta#12", "delta#14"])
+     and ([.run[] | select(.role == "upgrade-reviewer") | .key] == ["delta#26", "next@16.4.3"])
+     and (.reused[1] | .judged_at == "2026-10-30T12:20:00Z" and ([.verdicts[] | [.repo, .number, .url, .verdict]]
+       == [["alpha", 2, "https://github.com/example/alpha/pull/2", "merge"], ["delta", 11, "https://github.com/example/delta/pull/11", "owner"]]))' \
+  "$(kept_plan_at 2026-10-30T12:30:00Z)"
+check "analyze reuses them too" '[.reused[].key] | length == 4' \
+  "$(KOGUT_NOW=2026-10-30T12:30:00Z KOGUT_HOLD_FILE="$kept_dir/hold.json" "$kept_root/scripts/agent-plan.sh" analyze --state 2>&1)"
+cp "$kept_root/kogut.config.json" "$kept_dir/config.json"
+jq 'del(.policy.verdict_days)' "$kept_dir/config.json" >"$kept_root/kogut.config.json"
+check "without policy.verdict_days agent-plan.sh reuses nothing" \
+  '.reused == [] and ([.run[] | select(.role == "upgrade-reviewer")] | length == 6)' "$(kept_plan_at 2026-10-30T12:30:00Z)"
+cp "$kept_dir/config.json" "$kept_root/kogut.config.json"
+jq '.result' "$kept_dir/output.json" >"$kept_dir/result.json"
+check "record takes the workflow's result alone too" 'contains("5 review(s) recorded")' "$(record_at 2026-10-30T12:25:00Z "$kept_dir/result.json")"
+jq '(.result.results[] | select(.key == "delta#14") | .prs[0].fingerprint.updates[0].to) = "0.0.5"
+    | (.result.results[] | select(.key == "delta#12") | .prs[0]) |= del(.fingerprint)
+    | (.result.results[] | select(.key == "@opentelemetry/core@3.0.0") | .key) = "@opentelemetry/core@3.1.0"' \
+  "$kept_dir/output.json" >"$kept_dir/moved.json"
+echo '{"key": "x@1.0.0", "judged_at": "2026-10-01T00:00:00Z", "breaking": [], "prs": []}' >"$kept_store/x%401.0.0.json"
+moved_out="$(record_at 2026-10-30T12:40:00Z "$kept_dir/moved.json")"
+check "a PR that moved since the plan, or that the plan gave no fingerprint, is not recorded" \
+  'contains("not recorded delta#14 delta#14: it changed since the plan") and contains("not recorded delta#12 delta#12: the plan carried no fingerprint")' \
+  "$moved_out"
+check "nor is a review whose key does not name its update" \
+  'contains("not recorded @opentelemetry/core@3.1.0: the key does not name its update") and contains("2 review(s) recorded")' "$moved_out"
+check "a record older than policy.verdict_days is removed, and one that cannot be read is left alone" \
+  'contains("removed 1 record(s) judged more than 7 days ago")' "$moved_out"
+check "and the store keeps the rest" \
+  '. == ["%2E.%2F..%2Fevil%408.3.5.json", "%40opentelemetry%2Fcore%403.0.0.json", "broken.json", "delta%2312.json", "delta%2314.json", "list.json", "next%4016.4.3.json"]' \
+  "$(kept_files)"
+check "record takes nothing but its one command" 'contains("usage: verdicts.sh record")' \
+  "$(KOGUT_NOW=2026-10-30T12:20:00Z "$kept_root/scripts/verdicts.sh" show 2>&1 | jq -Rs .)"
+rm -rf "$kept_dir"
 
 echo
 echo "ideas"

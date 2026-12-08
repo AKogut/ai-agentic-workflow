@@ -53,10 +53,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 if [ "${1:-}" = --state ]; then
   [ $# -eq 1 ] || die "--state plans from the snapshot collect.sh saved, for the repositories it covered: name none"
-  state="$KOGUT_HOME/.kogut/state.json"
-  [ -s "$state" ] || die "no snapshot at $state: run ./scripts/collect.sh first"
-  jq -e '((if $ENV.KOGUT_NOW then $ENV.KOGUT_NOW | fromdateiso8601 else now end) - (.generated_at | fromdateiso8601)) < 3600' \
-    "$state" >/dev/null || die "the snapshot at $state is more than an hour old: run ./scripts/collect.sh again"
+  state="$(kogut_fresh_snapshot)"
   jq -c -f "$KOGUT_ROOT/scripts/signals.jq" "$state" >"$tmp/digest.json"
 else
   KOGUT_STATE="$tmp/state.json" "$KOGUT_ROOT/scripts/collect.sh" "$@" >"$tmp/digest.json"
@@ -73,9 +70,14 @@ while IFS= read -r repo; do
   busy="$(jq -c --arg r "$repo" --argjson s "$slugs" '.[$r] = $s' <<<"$busy")"
 done < <(jq -r '.repos[].name' "$tmp/digest.json")
 
+# An update already judged in the same PRs is not reviewed again within
+# policy.verdict_days: scripts/verdicts.sh records the verdicts.
+verdict_days="$(jq -c '.policy.verdict_days // null' "$KOGUT_CONFIG")"
+if [ "$mode" != tasks ] && [ "$verdict_days" != null ]; then kogut_recorded_verdicts; fi >"$tmp/verdicts.json"
+
 # shellcheck disable=SC2016 # these are jq's variables
 jq -n --arg mode "$mode" --slurpfile digest "$tmp/digest.json" --argjson holds "$holds" --argjson busy "$busy" \
-  --argjson limit "$limit" \
+  --argjson limit "$limit" --slurpfile verdicts "$tmp/verdicts.json" --argjson verdict_days "$verdict_days" \
   '{mode: $mode, repos: $digest[0].repos, shared_updates: ($digest[0].shared_updates // []),
-    holds: $holds, busy: $busy, limit: $limit}' |
+    holds: $holds, busy: $busy, limit: $limit, verdicts: $verdicts, verdict_days: $verdict_days}' |
   jq -f "$KOGUT_ROOT/scripts/agent-plan.jq"
