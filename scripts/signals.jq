@@ -466,6 +466,14 @@ def release_cooldown($p):
 # and run-workflow.sh retries each run once.
 def kogut_pr($owner; $app; $p):
   . as $pr
+  # A PR whose commits, reviews and comments could not be read
+  # (`timeline_unread`) needs `unread`: without them the owner's feedback and
+  # kogut's follow-up commits look like none, so a follow-up could pass over
+  # what the owner asked or go past the limit, and a green PR could reach the
+  # owner with a request still open on it. It gets no follow-up, no retry and
+  # no review until a read succeeds, and its attempts and feedback are null. A
+  # snapshot from before collect.sh marked such a PR judges as it did.
+  | (.timeline_unread == true) as $unread
   | checks as $c
   | checks_state($c) as $state
   | release_cooldown($p) as $cooldown
@@ -483,7 +491,8 @@ def kogut_pr($owner; $app; $p):
   | ($pr.body // "" | test("<!-- kogut-feature: [0-9]+ -->")) as $feature
   | (if $feature then $p.feature.followup_limit // $p.followup_limit else $p.followup_limit end) as $limit
   | ($pr.mergeable == "CONFLICTING") as $conflict
-  | (if ($state == "red" or $feedback != [] or $conflict) and $attempts >= $limit then "owner"
+  | (if $unread then "unread"
+     elif ($state == "red" or $feedback != [] or $conflict) and $attempts >= $limit then "owner"
      elif $feedback != [] then "answer"
      elif $conflict then "refresh"
      elif $state == "red" then "fix-ci"
@@ -499,13 +508,14 @@ def kogut_pr($owner; $app; $p):
       checks: $state,
       failing: failing($c),
       mergeable: $pr.mergeable,
-      attempts: $attempts,
+      attempts: (if $unread then null else $attempts end),
       feature: $feature,
-      feedback: $feedback,
+      feedback: (if $unread then null else $feedback end),
+      timeline_unread: $unread,
       cooldown: $cooldown,
       needs: $needs,
       retry: (
-        if $needs == "fix-ci" and $pr.mergeable == "MERGEABLE" and $failed_runs != [] then
+        if $needs == "fix-ci" and $pr.mergeable == "MERGEABLE" and $failed_runs != [] and ($unread | not) then
           {runs: $failed_runs, reason: "red on its current head, where a retry clears a failure the change did not cause"}
         else null end)
     };

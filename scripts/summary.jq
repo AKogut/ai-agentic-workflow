@@ -22,7 +22,10 @@
 #   with whatever else holds it. A kogut PR waiting for what its lockfile locks
 #   is here too, since it is not the owner's to review yet.
 # - Auto-merged today: what auto-merge.sh merged, or refused, today.
-# - On hold, and the repositories that could not be read.
+# - On hold, and the repositories that could not be read, with kogut's PRs
+#   whose commits, reviews and comments could not be read: until a read
+#   succeeds, such a PR is neither kogut's to follow up nor the owner's to
+#   review.
 
 def link: "[#\(.number)](\(.url))";
 def section($title; $items): if $items == [] then empty else "**\($title)**", ($items[] | "- \(.)") end;
@@ -94,7 +97,9 @@ def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.ki
 
 | [$names[] as $n | ($root.holds // {})[$n] // empty
     | "\($n): \(ltrimstr("on hold") | ltrimstr(", ") | ltrimstr(" "))"] as $held
-| [.repos[] | select(.error) | "\(.name): could not be read, and its channel says why"] as $unread
+| ([.repos[] | select(.error) | "\(.name): could not be read, and its channel says why"]
+  + [$read[] | .name as $n | (.kogut_prs // [])[] | select(.needs == "unread")
+      | "\($n) \(link): kogut's PR, its commits, reviews and comments could not be read"]) as $unread
 
 | ($names | length) as $count
 | {
