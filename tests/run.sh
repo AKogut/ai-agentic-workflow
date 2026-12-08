@@ -320,6 +320,16 @@ check "feedback kogut already answered is settled, under its comment name" \
   'pr_k("alpha"; 33) | .needs == "review" and .feedback == []'
 check "only feedback from the owner counts, and an approval asks for nothing" \
   'pr_k("alpha"; 34) | .needs == "review" and .feedback == []'
+# The same PRs, with their commits, reviews and comments unread.
+kogut_unread="$(jq '(.repos[] | select(.name == "alpha") | .prs[] | select(.number | IN(30, 31, 32, 33, 34))).timeline_unread = true' \
+  tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a kogut PR whose commits, reviews and comments could not be read needs unread, whatever it would need if read" \
+  '[pr_k("alpha"; 30, 31, 32, 33, 34) | [.needs, .timeline_unread]] == [range(5) | ["unread", true]]' "$kogut_unread"
+check "so a red one gets no follow-up and no retry, and its attempts and feedback are unknown, not none" \
+  'pr_k("alpha"; 30) | .checks == "red" and .retry == null and .attempts == null and .feedback == null' "$kogut_unread"
+check "a snapshot from before kogut PRs were marked judges them all as read" \
+  '[pr_k("alpha"; 30, 31, 32, 33, 34) | [.needs, .timeline_unread]]
+     == [["fix-ci", false], ["answer", false], ["owner", false], ["review", false], ["review", false]]'
 
 echo
 echo "tasks the owner hands kogut"
@@ -1743,6 +1753,9 @@ check "and waits when all of them are" '.run == [] and ([.waiting[] | [.key, .wh
 check "a kogut PR that needs fixing, an answer or a refresh gets a fixer, one waiting for the owner or CI does not" \
   '[.run[] | [.role, .lane, .repo, .number, .url, .needs, .writes]] == [["fixer", "follow-up", "a", 30, "k30", "fix-ci", true], ["fixer", "follow-up", "b", 31, "k31", "answer", true], ["fixer", "follow-up", "c", 32, "k32", "refresh", true]] and .waiting == []' \
   "$(plan_of '{mode: "sweep", repos: [r("a"; {kogut_prs: [mine(30; "fix-ci")]}), r("b"; {kogut_prs: [mine(31; "answer")]}), r("c"; {kogut_prs: [mine(32; "refresh")]}), r("d"; {kogut_prs: [mine(33; "owner"), mine(34; "review"), mine(35; "cooldown"), mine(36; "wait")]})], holds: {}, busy: {}, limit: 3}')"
+check "a kogut PR whose commits, reviews and comments could not be read gets no fixer, and waits for nothing" \
+  '.run == [] and .waiting == []' \
+  "$(plan_of '{mode: "sweep", repos: [r("a"; {kogut_prs: [mine(37; "unread")]})], holds: {}, busy: {}, limit: 3}')"
 check "a follow-up goes before a task in the same repository" \
   '([.run[] | [.lane, .number]] == [["follow-up", 30]]) and ([.waiting[] | [.number, .why]] == [[1, "one writer per repository"]])' \
   "$(plan_of '{mode: "sweep", repos: [r("a"; {kogut_prs: [mine(30; "fix-ci")], tasks: [t(1)]})], holds: {}, busy: {}, limit: 3}')"
@@ -2735,6 +2748,19 @@ lc_check "the summary lists them with what the cooldown holds, not with what wai
 check "a kogut PR in its cooldown leaves the digest green" \
   '.[0] | .status == "green" and (.text | contains("**kogut PRs in cooldown:** [#9](https://example/r/pull/9) until 2026-11-14") and contains("Nothing needs you."))' \
   "$(digest_full '{repos: [quiet + {kogut_prs: [{number: 9, url: "https://example/r/pull/9", needs: "cooldown", cooldown: {until: "2026-11-14T07:59:15Z", unread: []}}]}]}')"
+# A red kogut PR whose commits, reviews and comments could not be read.
+unread_pr='{number: 9, url: "https://example/r/pull/9", checks: "red", needs: "unread", timeline_unread: true, attempts: null, feedback: null}'
+check "a kogut PR that could not be read is said in the digest, and is neither kogut's work nor the owner's" \
+  '.[0] | .status == "green" and (.text | contains("**kogut PRs not read:** [#9](https://example/r/pull/9)")
+     and contains("Nothing needs you.") and (contains("waiting for you") or contains("work for kogut") | not))' \
+  "$(digest_full '{repos: [quiet + {kogut_prs: ['"$unread_pr"']}]}')"
+check "the summary lists it with what could not be read, never with what waits for the owner" \
+  '.text | (split("**Could not read**\n")[1] | split("\n**")[0]
+       == "- r [#9](https://example/r/pull/9): kogut'"'"'s PR, its commits, reviews and comments could not be read")
+     and contains("Nothing waits for you.") and (contains("**Waits for you**") | not)
+     and contains("- r [#9](https://example/r/pull/9): kogut'"'"'s PR, checks red")' \
+  "$(summary_of "$(jq -cn 'def quiet: {name: "r", url: "https://example/r", ci_failing: [], dependabot_prs: [], kogut_prs: [],
+      tasks: [], other_prs: [], workflows_disabled: [], hygiene_issues: []}; {repos: [quiet + {kogut_prs: ['"$unread_pr"']}]}')")"
 
 locks=tests/fixtures/lockfiles
 lines() { jq -R -s -c 'split("\n") | map(select(. != ""))'; }
@@ -2830,9 +2856,10 @@ echo 'kogut_app_read_token() { [ -z "${FAKE_REFUSE:-}" ] || die "GitHub refused 
 cat >"$ra_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "${GH_TOKEN:-no-token} $(tr '\n' ' ' <<<"$*")" >>"$GH_LOG"
-filter="" prev=""
+filter="" limit="" prev=""
 for arg in "$@"; do
   [ "$prev" != --jq ] || filter="$arg"
+  [ "$prev" != --limit ] || limit="$arg"
   prev="$arg"
 done
 answer() { jq -rc --arg k "$1" ".responses[\$k] | ${filter:-.}" "$FIXTURE"; }
@@ -2843,6 +2870,7 @@ refuse() {
 }
 app() { [ -n "${GH_TOKEN:-}" ]; }
 case "$*" in
+  *"/pulls/"*"/files?"*) jq -rc "(.responses.pr_files // []) | ${filter:-.}" "$FIXTURE" ;;
   *"/protection/required_status_checks"*)
     if app; then refuse 403 "Resource not accessible by integration"; fi
     refuse 404 "Branch not protected" ;;
@@ -2867,7 +2895,13 @@ case "$*" in
   *"history(first: 1"*) if [ -n "${FAKE_DOCS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer docs_list ;;
   *"isBinary"*) answer docs_text ;;
   *graphql*) if [ -n "${FAKE_PULLS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer pulls ;;
-  "pr list"*"--author"* | "issue list"*) answer list ;;
+  "pr view "*)
+    if [ -n "${FAKE_KOGUT_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
+    jq -ec --argjson n "$3" '.responses.kogut_prs[]? | select(.number == $n)' "$FIXTURE" ||
+      refuse 404 "Could not resolve to a PullRequest with the number of $3." ;;
+  # kogut's PRs with their timelines, as many as --limit lets through, as GitHub does.
+  "pr list"*"--author"*) jq -c --argjson l "${limit:-30}" '(.responses.kogut_prs // [])[:$l]' "$FIXTURE" ;;
+  "issue list"*) answer list ;;
   "pr list"*) if jq -e '.responses.prs' "$FIXTURE" >/dev/null; then answer prs; else answer list; fi ;;
   "api repos/"*) if app; then answer repo_as_app; else answer repo; fi ;;
   *) refuse 404 "Not Found" ;;
@@ -2917,14 +2951,15 @@ check "a setting GitHub did not show is no gap, and one that is off still is" \
     KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 # The same collect.sh and fake gh, on the read-as fixture changed by a jq
 # program, as the owner; FAKE_DOCS_FAIL makes the docs listing fail, and
-# FAKE_WORKFLOW_FAIL and FAKE_PULLS_FAIL, set by the caller, the read of the
-# workflow file and of Dependabot's PRs.
+# FAKE_WORKFLOW_FAIL, FAKE_PULLS_FAIL and FAKE_KOGUT_FAIL, set by the caller,
+# the read of the workflow file, of Dependabot's PRs and of each of kogut's.
 nc_collect() {
   jq "$1" "$ra_fixture" >"$ra_dir/changed.json"
   cp "$ra_dir/none.json" "$ra_dir/copy/kogut.config.json"
   rm -f "$ra_dir/state.json"
   : >"$ra_dir/gh.log"
   env -u GH_TOKEN FAKE_DOCS_FAIL="${2:-}" FAKE_WORKFLOW_FAIL="${FAKE_WORKFLOW_FAIL:-}" FAKE_PULLS_FAIL="${FAKE_PULLS_FAIL:-}" \
+    FAKE_KOGUT_FAIL="${FAKE_KOGUT_FAIL:-}" \
     GH_LOG="$ra_dir/gh.log" FIXTURE="$ra_dir/changed.json" KOGUT_STATE="$ra_dir/state.json" \
     PATH="$ra_dir/bin:$PATH" "$ra_dir/copy/scripts/collect.sh" flakemetry >/dev/null 2>"$ra_dir/err" || true
   [ -s "$ra_dir/state.json" ] || echo null >"$ra_dir/state.json"
@@ -3021,6 +3056,49 @@ check "and only a PR whose timeline was read gets its command" \
   "$(jq -c '.[]' <<<"$nc_timeline" | while IFS= read -r s; do
     KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
   done | jq -cs .)"
+# Twelve open kogut PRs, more than a list that carries their timelines may hold,
+# each red on a failed run of CI, whose file on main is read whole. The twelfth
+# has a follow-up commit and the owner's review after it.
+nc_kogut='.responses.prs = [range(1; 13) | {number: ., title: "fix: thing \(.)", body: "", author: {login: "app/kogut-agent"},
+    isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
+    statusCheckRollup: [{name: "ci", conclusion: "FAILURE", completedAt: "2026-11-02T00:00:00Z",
+      detailsUrl: "https://github.com/example/flakemetry/actions/runs/\(700 + .)/job/1", workflowName: "CI"}],
+    headRefName: "kogut/thing-\(.)", headRefOid: ("\(. % 10)" * 40), baseRefName: "main",
+    url: "https://github.com/example/flakemetry/pull/\(.)"}]
+  | .responses.kogut_prs = [range(1; 13) | {number: ., baseRefOid: ("a" * 40), headRefOid: ("\(. % 10)" * 40),
+    commits: ([{committedDate: "2026-11-01T00:00:00Z", authors: [{login: "kogut-agent[bot]"}]}]
+      + (if . == 12 then [{committedDate: "2026-11-02T00:00:00Z", authors: [{login: "kogut-agent[bot]"}]}] else [] end)),
+    reviews: (if . == 12 then [{author: {login: "AKogut"}, state: "CHANGES_REQUESTED", submittedAt: "2026-11-03T00:00:00Z",
+      body: "Rename it."}] else [] end),
+    comments: []}]
+  | .responses.workflow_file = "on:\n  pull_request:\n"'
+nc_kogut_read="$(nc_collect "$nc_kogut")"
+nc_kogut_failed="$(FAKE_KOGUT_FAIL=yes nc_collect "$nc_kogut")"
+nc_kogut_missing="$(nc_collect "$nc_kogut"' | .responses.kogut_prs |= map(select(.number != 5))')"
+nc_kogut_signals() { jq '.state' <<<"$1" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq; }
+check "collect.sh reads the commits, reviews and comments of every kogut PR, past the tenth too, one call each" \
+  "$nc_calls"' ([.state.repos[0].prs[] | select(.timeline_unread != true and (.commits | length) > 0
+       and .new_releases.unread == []) | .number] == [range(1; 13)])
+   and (calls(" pr view ") | length) == 12 and (calls(" pr list ") | length) == 1' "$nc_kogut_read"
+check "a repository without kogut PRs costs no read for them" \
+  "$nc_calls"' calls(" pr view ") == [] and (calls(" pr list ") | length) == 1' "$ra_owner"
+check "so the signals see the owner's review on the twelfth, and its follow-up commit" \
+  '[.repos[0].kogut_prs[] | select(.number == (1, 12)) | {number, needs, attempts, timeline_unread, retry: .retry.runs}]
+     == [{number: 1, needs: "fix-ci", attempts: 0, timeline_unread: false, retry: [701]},
+         {number: 12, needs: "answer", attempts: 1, timeline_unread: false, retry: null}]' \
+  "$(nc_kogut_signals "$nc_kogut_read")"
+check "a read that fails leaves a kogut PR's timeline unread, and what it locks, and a PR GitHub did not return only that one" \
+  '[.[] | [.state.repos[0].prs[] | select(.timeline_unread == true and .new_releases.unread == ["what the PR locks could not be read"])
+     | .number]] == [[range(1; 13)], [5]]' \
+  "$(printf '%s\n' "$nc_kogut_failed" "$nc_kogut_missing" | jq -cs .)"
+check "an unread kogut PR needs unread, with no retry, and attempts and feedback unknown rather than none" \
+  '[.[] | .repos[0].kogut_prs | map(select(.needs == "unread" and .timeline_unread and .retry == null
+       and .attempts == null and .feedback == null) | .number)] == [[range(1; 13)], [5]]' \
+  "$(for s in "$nc_kogut_failed" "$nc_kogut_missing"; do nc_kogut_signals "$s"; done | jq -cs .)"
+check "and the digest says it was not read, apart from the work for kogut" \
+  '.[0].text | contains("**kogut PRs not read:** [#5](https://github.com/example/flakemetry/pull/5)\n")
+     and (capture("with work for kogut:\\*\\* (?<l>[^\n]*)").l | contains("pull/4)") and (contains("pull/5)") | not))' \
+  "$(nc_kogut_signals "$nc_kogut_missing" | jq -c -f scripts/digest.jq)"
 ra_plan() {
   jq -c -n -L scripts --argjson d "$1" --argjson texts '{}' \
     --argjson issues '[{"number": 5, "title": "Security: critical and high Dependabot alerts", "url": "u5", "key": "alerts", "body": "old"}]' \

@@ -334,14 +334,26 @@ collect_repo() {
     >"$dir/prs.json"
 
   # kogut's own PRs also carry their commits, reviews and comments, which the
-  # follow-up rules in signals.jq read. Asked for separately, so the large
-  # Dependabot list stays light, and capped at 10: GitHub refuses a query whose
-  # nested commits and authors could exceed 500,000 nodes, and 100 PRs would.
-  gh pr list -R "$full" --state open --limit 10 --author "app/$(kogut_app_slug)" \
-    --json number,commits,reviews,comments,baseRefOid,headRefOid >"$dir/kogut-prs.json"
+  # follow-up rules in signals.jq read: the owner's feedback, and the follow-up
+  # commits policy.followup_limit counts. Each PR the list above names as
+  # kogut's is read on its own, one request per PR and none in a repository
+  # without one. One list of them with all that nested had to stop at 10,
+  # because GitHub refuses a query whose nested commits and authors could
+  # exceed 500,000 nodes, and a PR past the tenth came back with no feedback
+  # and no attempts. A read that fails, or answers with something else, is
+  # left out here, and the merge below marks that PR's timeline unread, which
+  # signals.jq neither follows up nor hands to the owner.
+  local app_login pr_n pr_base pr_head
+  app_login="app/$(kogut_app_slug)"
+  : >"$dir/kogut-prs.jsonl"
+  while read -r pr_n; do
+    gh pr view "$pr_n" -R "$full" --json number,commits,reviews,comments,baseRefOid,headRefOid </dev/null 2>/dev/null |
+      jq -c --argjson n "$pr_n" 'select(.number == $n and (.commits | type) == "array"
+        and (.reviews | type) == "array" and (.comments | type) == "array")' >>"$dir/kogut-prs.jsonl" 2>/dev/null || true
+  done < <(jq -r --arg app "$app_login" '.[] | select(.author.login == $app) | .number' "$dir/prs.json")
+  jq -s . "$dir/kogut-prs.jsonl" >"$dir/kogut-prs.json"
   # What each of them newly locks, as pr_releases above reads it.
   mkdir -p "$dir/releases"
-  local pr_n pr_base pr_head
   while read -r pr_n pr_base pr_head; do
     pr_releases "$full" "$pr_n" "$pr_base" "$pr_head" "$dir/releases/$pr_n" </dev/null |
       jq -c --arg n "$pr_n" '{($n): .}' >"$dir/releases/$pr_n.json" || rm -f "$dir/releases/$pr_n.json"
@@ -377,15 +389,19 @@ collect_repo() {
          head_authors: [.commits.nodes[0].commit.authors.nodes[]? | .user.login],
          comments: [.comments.nodes[] | {author: {login: .author.login}, createdAt, body: .body[0:500]}]}]' \
     >"$dir/dependabot-prs.json" 2>/dev/null || echo null >"$dir/dependabot-prs.json"
-  # A kogut PR with no answer on what it locks, after a failure or past the first
-  # 10, counts as unread, so it is held rather than passed. A Dependabot PR the
-  # read above did not return has its timeline unread.
+  # A kogut PR its own read did not return has its timeline unread, and with no
+  # answer on what it locks it counts as unread there too, so it is held rather
+  # than passed. A Dependabot PR the read above did not return has its timeline
+  # unread.
   jq --slurpfile kogut "$dir/kogut-prs.json" --slurpfile dependabot "$dir/dependabot-prs.json" \
-    --arg app "app/$(kogut_app_slug)" \
+    --arg app "$app_login" \
     '($dependabot[0] // []) as $timelines
     | map(. as $pr | . + ([$kogut[0][], $timelines[] | select(.number == $pr.number)][0] // {})
-      | if .author.login == $app and .new_releases == null then
-          .new_releases = {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["what the PR locks could not be read"]}
+      | if .author.login == $app then
+          (if [$kogut[0][] | select(.number == $pr.number)] == [] then .timeline_unread = true else . end)
+          | (if .new_releases == null then
+               .new_releases = {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["what the PR locks could not be read"]}
+             else . end)
         elif .author.login == "app/dependabot" and ([$timelines[] | select(.number == $pr.number)] == []) then
           .timeline_unread = true
         else . end)' \
