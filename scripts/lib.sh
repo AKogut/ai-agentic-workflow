@@ -215,12 +215,18 @@ kogut_no_closing_keywords() {
 # the PR holds against that base, because the base's own changes are not the
 # fix's to answer for.
 kogut_stage() {
-  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed owned
+  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed owned leftover
   git -C "$worktree" add -A
   changed="$(git -C "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
   owned="$(grep -E '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
   [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
+  # A copy that a merge tool, patch or an editor leaves beside a file is never
+  # part of a fix: flakemetry #584 shipped a 339-line apps/docs/guide/cli.md.orig
+  # that way. Deleting one is allowed, since that is how such a copy goes away.
+  leftover="$(git -C "$worktree" diff --cached --name-only --no-renames --diff-filter=d "$from" |
+    grep -E '\.(orig|rej|bak)$' | head -n 1)" || true
+  [ -z "$leftover" ] || die "the fix adds $leftover, a copy a merge, a patch or an editor left behind: remove it"
   if grep -q '^\.github/workflows/' <<<"$changed"; then
     [ "$workflows" = true ] || die "the fix changes .github/workflows/: pass --workflows"
   else

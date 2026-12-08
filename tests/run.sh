@@ -1948,6 +1948,22 @@ mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
 echo x >"$stage_dir/repo/scripts/signals.jq"
 check "kogut's scripts and its skill go to the owner's review like any fix" '. == "staged\n"' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/docs"
+echo x >"$stage_dir/repo/docs/cli.md"
+echo y >"$stage_dir/repo/docs/cli.md.orig"
+check "a fix that adds a merge tool's leftover copy is refused" \
+  'contains("the fix adds docs/cli.md.orig, a copy a merge, a patch or an editor left behind")' "$(staged)"
+unstage
+echo x >"$stage_dir/repo/a.rej"
+echo x >"$stage_dir/repo/b.bak"
+check "so is a patch's reject or a backup" 'contains("the fix adds a.rej")' "$(staged)"
+unstage
+echo x >"$stage_dir/repo/old.orig"
+git -C "$stage_dir/repo" add -A
+git -C "$stage_dir/repo" -c user.name=t -c user.email=t@example.com commit -q -m leftover
+rm "$stage_dir/repo/old.orig"
+check "but a fix that deletes one goes through" '. == "staged\n"' "$(staged)"
 rm -rf "$stage_dir"
 
 # Until the owner installs the App on it and gives it a channel, the scripts that
