@@ -1046,6 +1046,21 @@ check "a feat title is refused on the maintenance path" 'contains("must be a mai
 check "a feat title passes only on the feature path" '. == "feat: a thing\n"' "$(title_of 'feat: a thing' feature)"
 check "a maintenance title passes on either path" '. == "fix: a thing\n\n" or . == "fix: a thing\n"' "$(title_of 'fix: a thing' feature)"
 check "the feature path still wants a Conventional Commit" 'contains("must be a feature Conventional Commit")' "$(title_of 'a thing' feature)"
+body_of() { printf 'docs: a thing\n\n%s\n' "$1" >"$title_dir/text"; bash -c 'source scripts/lib.sh; kogut_fix_title "$1"' _ "$title_dir/text" 2>&1 | jq -Rs .; }
+check "a closing keyword before a reference is refused, in any form GitHub reads" \
+  'length == 9 and all(.[]; contains("uses a closing keyword"))' \
+  "$(jq -cs . <<<"$(body_of '**After the merge.** Close #588, #589 and #590.') $(body_of 'This fixes #12.')
+    $(body_of 'Resolved: #3') $(body_of 'Closes AKogut/flakemetry#591') $(body_of 'FIXED [#7](https://github.com/AKogut/x/pull/7)')
+    $(body_of 'closed https://github.com/AKogut/x/issues/9') $(body_of 'It resolves #1 and more.') $(body_of '(fix #2)')
+    $(body_of 'Line one.
+Fixes #4')")"
+check "a reference without a keyword, or the words without a reference, passes" \
+  'length == 6 and all(.[]; . == "docs: a thing\n")' \
+  "$(jq -cs . <<<"$(body_of 'Refs #591') $(body_of 'Dependabot shut #590 itself, and #206 fixed the retry.')
+    $(body_of 'The fix in #206 closes the gap.') $(body_of 'A prefix #1 and an affix #2.') $(body_of 'Fixes the retry; see #206.')
+    $(body_of 'Closed pull requests: #588 and #589.')")"
+check "the title is checked too, since a squash commit carries it" 'contains("uses a closing keyword")' \
+  "$(title_of 'fix: closes #12')"
 rm -rf "$title_dir"
 
 check "a feature cannot ask to change workflows" 'contains("cannot change .github/workflows/")' \

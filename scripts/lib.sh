@@ -183,7 +183,23 @@ kogut_fix_title() {
   [ "${#title}" -le 72 ] || die "the title is longer than 72 characters"
   [ -z "$(sed -n 2p "$text")" ] || die "the second line of $text must be blank"
   [ -n "$(tail -n +3 "$text" | tr -d '[:space:]')" ] || die "the body of $text is empty"
+  kogut_no_closing_keywords "$text"
   echo "$title"
+}
+
+# GitHub closes an issue or a PR that a PR's text, or a commit message that
+# reaches the default branch, names right after a closing keyword, whatever the
+# sentence around it says: "fixes #167" closed restful-booker #167, and "Close
+# #588, #589 and #590", meant for the owner, closed flakemetry #588 and #589
+# when #592 merged on 2026-12-08. kogut links its own issues with "Refs #N", and
+# open-fix-pr.sh adds "Closes #<n>" itself for a task or a feature, so a text
+# that puts a keyword before a reference is refused. The reference may be #N,
+# owner/repo#N or a link to an issue or a PR, with or without markdown around it.
+kogut_no_closing_keywords() {
+  local text="$1" hit ref
+  ref='\[?(([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://github\.com/[^/[:space:]]+/[^/[:space:]]+/(issues|pull)/[0-9]+)'
+  hit="$(grep -Eio "(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+$ref" "$text" | head -n 1)" || true
+  [ -z "$hit" ] || die "$text uses a closing keyword: '${hit#"${hit%%[[:alpha:]]*}"}' would close that issue or PR when it merges. Write \"Refs #N\", or say it without the keyword"
 }
 
 # Stages everything in a fix's worktree and checks it. The change must not be

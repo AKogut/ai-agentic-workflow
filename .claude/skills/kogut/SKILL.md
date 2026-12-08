@@ -221,7 +221,7 @@ In kogut's own repository, `ai-agentic-workflow`, a fix can change kogut's scrip
    - what it leaves out;
    - what should happen after the merge.
 
-   Write it as kogut, in English and in your own words, and do not mention the tools kogut runs on. The script adds a footer saying that kogut opened the PR. If the fix answers a kogut issue, write `Refs #<n>`, not `Fixes`: kogut closes its issue itself once the finding is gone.
+   Write it as kogut, in English and in your own words, and do not mention the tools kogut runs on. The script adds a footer saying that kogut opened the PR. If the fix answers a kogut issue, write `Refs #<n>`, not `Fixes`: kogut closes its issue itself once the finding is gone. Never put a closing keyword (close, fix, resolve, in any tense) right before a reference anywhere in the text, not even in a sentence addressed to the owner: GitHub closes what it names when the PR merges. The scripts refuse such a text, the follow-up's commit message included.
 4. `./scripts/open-fix-pr.sh <repo> <slug> --dry-run` checks the title, scans the change and the text with gitleaks, and prints the diff. Show the owner the title and the diff. A change under `.github/workflows/` needs `--workflows`.
 5. `./scripts/open-fix-pr.sh <repo> <slug>` opens the PR as `kogut-agent[bot]`. The owner approves the call, then reviews and merges the PR on GitHub. You never merge a fix PR.
 
