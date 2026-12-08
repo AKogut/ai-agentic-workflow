@@ -8,12 +8,18 @@
 # snapshot.
 #
 #   ./scripts/run-workflow.sh <repo> <workflow file> <rerun|dispatch|enable> [--dry-run]
-#   ./scripts/run-workflow.sh <repo> <workflow file> dispatch --pr <n> [--workflows] [--dry-run]
+#   ./scripts/run-workflow.sh <repo> <workflow file> dispatch [--pr <n> [--workflows]] [--input <name>=<value> ...] [--dry-run]
 #   ./scripts/run-workflow.sh <repo> <workflow file> rerun --pr <n> [--workflows] [--dry-run]
 #
 # <workflow file> is the path the digest shows, .github/workflows/<name>.yml.
 # The App's token for this carries actions: write and nothing else. A dispatch
-# runs the default branch, with no inputs.
+# runs the default branch, with the workflow's default inputs.
+#
+# --input <name>=<value>, once per input, passes inputs to a dispatch. Inputs
+# reach `run:` steps and `runs-on`, so a value of kogut's choosing would be a way
+# in: only a choice input that the workflow file declares, at the ref being
+# started, takes a value, and only one of the options the file lists, read by
+# dispatch-inputs.awk. A file it cannot read with certainty takes none.
 #
 # With --pr it runs the branch of one PR instead, for a check the PR itself does
 # not get, such as an E2E suite that runs only by hand. Only Dependabot's and
@@ -36,9 +42,10 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 usage="usage: run-workflow.sh <repo> <workflow file> <rerun|dispatch|enable> [--dry-run]
-       run-workflow.sh <repo> <workflow file> <dispatch|rerun> --pr <n> [--workflows] [--dry-run]"
+       run-workflow.sh <repo> <workflow file> dispatch [--pr <n> [--workflows]] [--input <name>=<value> ...] [--dry-run]
+       run-workflow.sh <repo> <workflow file> rerun --pr <n> [--workflows] [--dry-run]"
 [ $# -ge 3 ] || die "$usage"
-repo="$1" path="$2" action="$3" dry_run=false pr="" workflows=false
+repo="$1" path="$2" action="$3" dry_run=false pr="" workflows=false inputs='{}'
 shift 3
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -47,6 +54,14 @@ while [ $# -gt 0 ]; do
     --pr)
       [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]] || die "$usage"
       pr="$2"
+      shift
+      ;;
+    --input)
+      [ $# -ge 2 ] && [[ "$2" == *=* ]] || die "$usage"
+      input="${2%%=*}"
+      [[ "$input" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || die "not an input name: $input"
+      if jq -e --arg k "$input" 'has($k)' <<<"$inputs" >/dev/null; then die "--input $input is given twice"; fi
+      inputs="$(jq -c --arg k "$input" --arg v "${2#*=}" '. + {($k): $v}' <<<"$inputs")"
       shift
       ;;
     *) die "$usage" ;;
@@ -62,13 +77,59 @@ if [ -n "$pr" ]; then
 else
   [ "$workflows" = false ] || die "--workflows goes with --pr"
 fi
+[ "$inputs" = '{}' ] || [ "$action" = dispatch ] || die "--input goes with dispatch, not $action"
 full="$(kogut_owner)/$repo"
 kogut_read_env "$repo"
 
 # A snapshot of its own, so the run's .kogut/state.json stays as it was.
-state="$(mktemp)"
-trap 'rm -f "$state"' EXIT
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+state="$tmp/state.json"
 digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$repo")"
+
+# The workflow file as it is at a ref, in $tmp/workflow. A read that fails stops
+# here with what GitHub said, so an outage or a rate limit cannot pass for a file
+# without workflow_dispatch or without inputs.
+read_workflow() {
+  local said
+  if gh api -H 'Accept: application/vnd.github.raw' "repos/$full/contents/$path?ref=$1" \
+    >"$tmp/workflow" 2>"$tmp/read.err"; then
+    return 0
+  fi
+  if grep -q 'HTTP 404' "$tmp/read.err"; then die "$repo has no $path on $1"; fi
+  said="$(tail -n 1 "$tmp/read.err")"
+  die "could not read $repo $path on $1 (${said:-no answer from GitHub}): nothing was done, try again"
+}
+
+# Each --input against the inputs the file read last declares, as
+# dispatch-inputs.awk reads them: it must be a choice, and its value one of the
+# options listed.
+check_inputs() {
+  local declared problem
+  declared="$(awk -f "$KOGUT_ROOT/scripts/dispatch-inputs.awk" "$tmp/workflow")" ||
+    die "$repo $path on $1: kogut cannot read its inputs with certainty ($declared), so it passes none"
+  problem="$(jq -rn --arg declared "$declared" --argjson given "$inputs" --arg where "$path on $1" '
+    [$declared | split("\n")[] | select(. != "") | split("\t")] as $rows
+    | [$rows[] | select(.[0] == "input") | .[1]] as $names
+    | first($given | to_entries[] | .key as $k | .value as $v
+        | [$rows[] | select(.[0] == "input" and .[1] == $k) | .[2]][0] as $type
+        | [$rows[] | select(.[0] == "option" and .[1] == $k) | .[2]] as $options
+        | if $type == null then
+            "\($k) is not an input of \($where) (it declares \(if $names == [] then "none" else $names | join(", ") end))"
+          elif $type != "choice" then
+            "\($k) is a \($type) input of \($where): kogut passes only a choice, whose values the file lists"
+          elif $options == [] then "\($k) lists no options in \($where)"
+          elif (any($options[]; . == $v) | not) then "\($k) takes one of \($options | join(", ")), not \($v)"
+          else empty end)')"
+  [ -z "$problem" ] || die "$repo: $problem"
+}
+
+# The inputs, as the dry run and the report show them, and the request body,
+# built by jq so that no value can change its shape.
+shown="$(jq -r 'to_entries | map("\(.key)=\(.value)") | join(", ")' <<<"$inputs")"
+dispatch_body() {
+  jq -cn --arg ref "$1" --argjson inputs "$inputs" '{ref: $ref} + (if $inputs == {} then {} else {inputs: $inputs} end)'
+}
 
 if [ -n "$pr" ]; then
   verdict="$(jq -c --arg repo "$repo" --argjson pr "$pr" --arg action "$action" '
@@ -131,8 +192,9 @@ if [ -n "$pr" ]; then
     exit 0
   fi
 
-  gh api -H 'Accept: application/vnd.github.raw' "repos/$full/contents/$path?ref=$branch" |
-    grep -Eq '^[^#]*workflow_dispatch' || die "$repo $path cannot be started by hand on $branch"
+  read_workflow "$branch"
+  grep -Eq '^[^#]*workflow_dispatch' "$tmp/workflow" || die "$repo $path cannot be started by hand on $branch"
+  [ "$inputs" = '{}' ] || check_inputs "$branch"
 
   runs="$(gh api "repos/$full/actions/workflows/$id/runs?head_sha=$head&per_page=100" \
     --jq '[.workflow_runs[] | {status, conclusion, by: .triggering_actor.login}]')"
@@ -150,12 +212,14 @@ if [ -n "$pr" ]; then
 
   if [ "$dry_run" = true ]; then
     echo "would dispatch: $name ($path) on $repo #$pr, branch $branch at ${head:0:7}"
+    [ -z "$shown" ] || echo "inputs: $shown"
     echo "not run: --dry-run (would act as $bot)"
     exit 0
   fi
 
-  GH_TOKEN="$token" gh api -X POST "repos/$full/actions/workflows/$id/dispatches" -f ref="$branch" --silent
-  echo "started $name on $repo #$pr, branch $branch at ${head:0:7}, as $bot: https://github.com/$full/actions/workflows/${path##*/}"
+  dispatch_body "$branch" |
+    GH_TOKEN="$token" gh api -X POST "repos/$full/actions/workflows/$id/dispatches" --input - --silent
+  echo "started $name on $repo #$pr, branch $branch at ${head:0:7}${shown:+, with $shown}, as $bot: https://github.com/$full/actions/workflows/${path##*/}"
   exit 0
 fi
 
@@ -176,6 +240,10 @@ run="$(jq -r '.latest_run.id // empty' <<<"$verdict")"
 branch="$(jq -r '.branch' <<<"$verdict")"
 name="$(jq -r '.name' <<<"$verdict")"
 reason="$(jq -r '.action.reason' <<<"$verdict")"
+if [ "$inputs" != '{}' ]; then
+  read_workflow "$branch"
+  check_inputs "$branch"
+fi
 
 # Checked before use: an empty GH_TOKEN would make gh act as the owner.
 token="$(kogut_app_token "$repo" '{"actions":"write"}')"
@@ -183,6 +251,7 @@ token="$(kogut_app_token "$repo" '{"actions":"write"}')"
 
 if [ "$dry_run" = true ]; then
   echo "would $action: $name ($path) on $repo, $reason"
+  [ -z "$shown" ] || echo "inputs: $shown"
   echo "not run: --dry-run (would act as $(kogut_app_bot))"
   exit 0
 fi
@@ -195,8 +264,9 @@ case "$action" in
     echo "retried the failed jobs of $name as $(kogut_app_bot): https://github.com/$full/actions/runs/$run"
     ;;
   dispatch)
-    GH_TOKEN="$token" gh api -X POST "repos/$full/actions/workflows/$id/dispatches" -f ref="$branch" --silent
-    echo "started $name on $branch as $(kogut_app_bot): $page"
+    dispatch_body "$branch" |
+      GH_TOKEN="$token" gh api -X POST "repos/$full/actions/workflows/$id/dispatches" --input - --silent
+    echo "started $name on $branch${shown:+ with $shown} as $(kogut_app_bot): $page"
     ;;
   enable)
     GH_TOKEN="$token" gh api -X PUT "repos/$full/actions/workflows/$id/enable" --silent
