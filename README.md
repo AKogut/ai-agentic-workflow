@@ -34,11 +34,13 @@
 
 ## Results
 
-What kogut did in its first five weeks, from 30 Oct to 4 Dec 2026, as counted by `/kogut progress`:
+What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
 
-| **77** | **29** | **24** | **66** | **600+** |
+| **82** | **90** | **46** | **66** | **677** |
 |:---:|:---:|:---:|:---:|:---:|
-| Dependabot PRs merged | fix PRs opened, 28 merged after my review | issues filed, 18 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
+| Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
+
+Over the same weeks 468 Dependabot alerts were closed across the seven repositories, by kogut's merges and fixes and by mine, and none critical or high is open.
 
 ## Highlights
 
