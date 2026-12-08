@@ -141,7 +141,8 @@ if [ -n "$pr" ]; then
   [ -z "$error" ] || die "$repo #$pr: $error"
   if [ "$action" = rerun ]; then
     [ "$(jq -r '.retry // empty' <<<"$verdict")" != "" ] ||
-      die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), $(jq -r 'if has("needs") then "needs: \(.needs)" else "command: \(.command.name // "none")" end' <<<"$verdict"))"
+      die "$repo #$pr: the rules call for no retry (checks: $(jq -r '.checks' <<<"$verdict"), $(jq -r 'if has("needs") then "needs: \(.needs)" else "command: \(.command.name // "none")" end
+        + if .timeline_unread == true then ", its head commit and comments could not be read: try again" else "" end' <<<"$verdict"))"
   elif [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
     die "$repo #$pr is still in its cooldown: a run on its branch has the repository's secrets"
   fi

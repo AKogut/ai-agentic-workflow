@@ -106,6 +106,14 @@ check "a stranger cannot speak for Dependabot or for kogut" \
   'pr("epsilon"; 69) | .command.name == "rebase" and .dependabot_note == null and .asked == null'
 check "Dependabot refusing the App is neither an answer about the PR nor a command that counts" \
   'pr("epsilon"; 70) | .command.name == "rebase" and .dependabot_note == null and .asked == null'
+check "a PR whose head commit and comments could not be read gets no command and no retry, and says so" \
+  '[pr("epsilon"; 60, 61, 63), pr("alpha"; 3) | {command, retry, timeline_unread}]
+     == [range(4) | {command: null, retry: null, timeline_unread: true}]' \
+  "$(jq '(.repos[] | select(.name == "epsilon") | .prs[] | select(.number | IN(60, 61, 63))) += {timeline_unread: true}
+    | (.repos[] | select(.name == "alpha") | .prs[] | select(.number == 3)) += {timeline_unread: true}' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a PR whose timeline was read, or a snapshot from before the flag, is judged as before" \
+  '[pr("epsilon"; 60), pr("alpha"; 3) | .timeline_unread] == [false, false]'
 
 echo
 echo "branches to prune"
@@ -348,7 +356,9 @@ echo '{"repos": [{"name": "mobile-task-manager-automation",
 echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "default_branch": "main",
   "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "held": null, "latest_run": {"id": 70},
     "action": {"name": "dispatch", "reason": "the last run was on an older commit"}}],
-  "workflows_disabled": [], "dependabot_prs": [],
+  "workflows_disabled": [],
+  "dependabot_prs": [{"number": 5, "branch": "dependabot/npm_and_yarn/x", "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "checks": "red", "command": null, "retry": null, "timeline_unread": true, "in_cooldown": false}],
   "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in_cooldown": false}]}]}'
 EOF
 cat >"$rw_dir/bin/gh" <<'EOF'
@@ -472,6 +482,9 @@ for call in 'rerun' 'rerun --pr 9' 'enable'; do
     "$refused"' and .gh == "" and (.out | contains("--input goes with dispatch, not '"${call%% *}"'"))' \
     "$(rw_run choice.yml $call --input runner=xcode-27)"
 done
+check "a red Dependabot PR whose timeline could not be read is not retried, and the refusal says why" \
+  "$refused"' and .gh == "" and (.out | contains("#5: the rules call for no retry (checks: red, command: none, its head commit and comments could not be read: try again)"))' \
+  "$(rw_run choice.yml rerun --pr 5 --dry-run)"
 check "an input name GitHub would not take is refused" \
   "$refused"' and .gh == "" and (.out | contains("not an input name: run ner"))' \
   "$(rw_run choice.yml dispatch --input 'run ner=x')"
@@ -1339,6 +1352,19 @@ c_check "a workflow that does not deploy to Pages, or a snapshot from before the
   '[w("settled"; "not-pages-on-head", "infra-short") | .action.name] == ["rerun", "rerun"]'
 c_check "a schedule that can cancel a run holds back a Pages workflow's fresh run too" \
   'w("fresh"; "pages-cron-cancel") | .action == null and (.held | contains("cancel-in-progress"))'
+c_check "a workflow whose file could not be read is neither retried on its head nor started, and says why" \
+  '[w("settled"; "unread-on-head", "unread-older-commit")
+     | .action == null and (.held | startswith("its workflow file could not be read on the default branch")
+       and contains("deploys to Pages"))] == [true, true]'
+c_check "a refused token still says so first when the file could not be read either" \
+  'w("settled"; "unread-credentials") | .action == null and (.held | contains("a retry cannot fix that"))'
+c_check "a workflow with no file, as GitHub's own are, or one read whole, is retried on its head as before" \
+  '[w("settled"; "missing-on-head", "read-on-head") | .action.name, .held] == ["rerun", null, "rerun", null]'
+check "a snapshot from before the file was recorded judges as it did" \
+  '[.repos[] | select(.name == "settled") | .ci_failing[] | select(.name | IN("unread-on-head", "unread-older-commit"))
+     | {action: .action.name, held}] == [{action: "rerun", held: null}, {action: null, held: null}]' \
+  "$(jq '(.repos[].workflows[] | select(.file == "unread")) |= del(.file)' tests/fixtures/ci-causes.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 check "the digest names a known cause next to a red workflow, and only a known one" \
   '(.[0].text | contains("[Nightly](https://example/run), 4 in a row: credentials (github-bad-credentials)"))
      and (.[1].text | contains("[Nightly](https://example/run), 4 in a row") and (contains("unknown") | not))' \
@@ -2724,6 +2750,9 @@ case "$*" in
   *"/runs?per_page="*) answer startup_runs ;;
   *"/runs?"*) answer runs ;;
   *"/actions/workflows?"*) answer workflows ;;
+  *"/contents/.github/workflows/"*)
+    if [ -n "${FAKE_WORKFLOW_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
+    jq -er '.responses.workflow_file // empty' "$FIXTURE" || refuse 404 "Not Found" ;;
   *"/contents/"*) refuse 404 "Not Found" ;;
   *"/commits/"*) answer commit ;;
   *"refs(refPrefix"*) answer refs ;;
@@ -2731,8 +2760,9 @@ case "$*" in
   *"history(path:"*) answer changeset_text ;;
   *"history(first: 1"*) if [ -n "${FAKE_DOCS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer docs_list ;;
   *"isBinary"*) answer docs_text ;;
-  *graphql*) answer pulls ;;
-  "pr list"* | "issue list"*) answer list ;;
+  *graphql*) if [ -n "${FAKE_PULLS_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi; answer pulls ;;
+  "pr list"*"--author"* | "issue list"*) answer list ;;
+  "pr list"*) if jq -e '.responses.prs' "$FIXTURE" >/dev/null; then answer prs; else answer list; fi ;;
   "api repos/"*) if app; then answer repo_as_app; else answer repo; fi ;;
   *) refuse 404 "Not Found" ;;
 esac
@@ -2780,13 +2810,16 @@ check "a setting GitHub did not show is no gap, and one that is off still is" \
     | (.repos[] | select(.name == "beta") | .repo.allow_auto_merge) = false' tests/fixtures/state.json |
     KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 # The same collect.sh and fake gh, on the read-as fixture changed by a jq
-# program, as the owner; FAKE_DOCS_FAIL makes the docs listing fail.
+# program, as the owner; FAKE_DOCS_FAIL makes the docs listing fail, and
+# FAKE_WORKFLOW_FAIL and FAKE_PULLS_FAIL, set by the caller, the read of the
+# workflow file and of Dependabot's PRs.
 nc_collect() {
   jq "$1" "$ra_fixture" >"$ra_dir/changed.json"
   cp "$ra_dir/none.json" "$ra_dir/copy/kogut.config.json"
   rm -f "$ra_dir/state.json"
   : >"$ra_dir/gh.log"
-  env -u GH_TOKEN FAKE_DOCS_FAIL="${2:-}" GH_LOG="$ra_dir/gh.log" FIXTURE="$ra_dir/changed.json" KOGUT_STATE="$ra_dir/state.json" \
+  env -u GH_TOKEN FAKE_DOCS_FAIL="${2:-}" FAKE_WORKFLOW_FAIL="${FAKE_WORKFLOW_FAIL:-}" FAKE_PULLS_FAIL="${FAKE_PULLS_FAIL:-}" \
+    GH_LOG="$ra_dir/gh.log" FIXTURE="$ra_dir/changed.json" KOGUT_STATE="$ra_dir/state.json" \
     PATH="$ra_dir/bin:$PATH" "$ra_dir/copy/scripts/collect.sh" flakemetry >/dev/null 2>"$ra_dir/err" || true
   [ -s "$ra_dir/state.json" ] || echo null >"$ra_dir/state.json"
   jq -n --slurpfile state "$ra_dir/state.json" --rawfile log "$ra_dir/gh.log" \
@@ -2838,6 +2871,50 @@ check "documents that cannot be read leave the docs unavailable, and the preview
 check "without README, CONTRIBUTING or docs/ nothing is read, and there is nothing to judge" \
   "$nc_calls"' .state.repos[0].docs == {status: "ok", files: [], read: 0, skipped: 0} and calls("isBinary") == []' \
   "$(nc_collect '.responses.docs_list.data.repository |= (.readme = null | .contributing = null | .docs = null)')"
+# The workflow red on the head of main, with its file read whole, not on main
+# (404), or not read at all (502). The file deploys to Pages.
+nc_red='.responses.runs = {workflow_runs: [{id: 60, event: "push", status: "completed", conclusion: "failure",
+    created_at: "2026-11-11T00:00:00Z", run_attempt: 1, head_sha: "1111111111111111111111111111111111111111", html_url: "u60"}]}'
+nc_pages="$nc_red"' | .responses.workflow_file = "on:\n  push:\n  workflow_dispatch:\n  schedule:\n    - cron: \"0 3 * * *\"\nconcurrency:\n  group: pages\n  cancel-in-progress: true\njobs:\n  deploy:\n    steps:\n      - uses: actions/deploy-pages@v4\n"'
+nc_flags='.state.repos[0].workflows[0] | {file, dispatchable, scheduled, cancels, pages}'
+nc_read="$(nc_collect "$nc_pages")"
+nc_missing="$(nc_collect "$nc_red")"
+nc_unread="$(FAKE_WORKFLOW_FAIL=yes nc_collect "$nc_pages")"
+check "collect.sh records a workflow file it read, with what the file says" \
+  "$nc_flags"' == {file: "ok", dispatchable: true, scheduled: true, cancels: true, pages: true}' "$nc_read"
+check "a workflow file GitHub says is not on main is missing, and says nothing" \
+  "$nc_flags"' == {file: "missing", dispatchable: false, scheduled: false, cancels: false, pages: false}' "$nc_missing"
+check "a read of the workflow file that fails leaves it unread, not a file without those lines" \
+  "$nc_flags"' == {file: "unread", dispatchable: false, scheduled: false, cancels: false, pages: false}' "$nc_unread"
+check "so a Pages workflow whose file could not be read is neither retried nor started, and one read whole is started afresh" \
+  '[.[] | .repos[0].ci_failing[0] | {action: .action.name, unread: (.held // "" | startswith("its workflow file could not be read"))}]
+     == [{action: "dispatch", unread: false}, {action: "rerun", unread: false}, {action: null, unread: true}]' \
+  "$(for s in "$nc_read" "$nc_missing" "$nc_unread"; do
+    jq '.state' <<<"$s" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq
+  done | jq -cs .)"
+check "GitHub's own dynamic workflows have no file, and none is requested" \
+  "$nc_calls"' (.state.repos[0].workflows[0] | .file == "missing" and .dispatchable == false) and calls("/contents/dynamic/") == []' \
+  "$(nc_collect '.responses.workflows.workflows[0].path = "dynamic/dependabot/dependabot-updates"')"
+# A Dependabot PR behind main, and its head commit and comments as the GraphQL
+# read returns them, or not.
+nc_dep='.responses.prs = [{number: 5, title: "chore(deps-dev): bump vitest from 5.1.1 to 5.1.2", body: "",
+    author: {login: "app/dependabot"}, isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE",
+    mergeStateStatus: "BEHIND", statusCheckRollup: [], headRefName: "dependabot/npm_and_yarn/vitest-5.1.2",
+    headRefOid: "2222222222222222222222222222222222222222", baseRefName: "main", url: "https://github.com/example/flakemetry/pull/5"}]
+  | .responses.pulls.data.repository.pullRequests.nodes = [{number: 5, author: {login: "dependabot"},
+    commits: {nodes: [{commit: {committedDate: "2026-11-02T00:00:00Z", message: "Bump vitest",
+      authors: {nodes: [{user: {login: "dependabot[bot]"}}]}}}]}, comments: {nodes: []}}]'
+nc_timeline="$({ nc_collect "$nc_dep"; FAKE_PULLS_FAIL=yes nc_collect "$nc_dep"
+  nc_collect "$nc_dep"' | .responses.pulls.data.repository.pullRequests.nodes = []'; } | jq -cs 'map(.state)')"
+check "collect.sh marks a Dependabot PR whose timeline the read failed to return, and only that one" \
+  '[.[] | .repos[0].prs[0] | {timeline_unread, head_committed_at}]
+     == [{timeline_unread: null, head_committed_at: "2026-11-02T00:00:00Z"},
+         {timeline_unread: true, head_committed_at: null}, {timeline_unread: true, head_committed_at: null}]' "$nc_timeline"
+check "and only a PR whose timeline was read gets its command" \
+  '[.[] | .repos[0].dependabot_prs[0] | .command.name] == ["rebase", null, null]' \
+  "$(jq -c '.[]' <<<"$nc_timeline" | while IFS= read -r s; do
+    KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
+  done | jq -cs .)"
 ra_plan() {
   jq -c -n -L scripts --argjson d "$1" --argjson texts '{}' \
     --argjson issues '[{"number": 5, "title": "Security: critical and high Dependabot alerts", "url": "u5", "key": "alerts", "body": "old"}]' \
