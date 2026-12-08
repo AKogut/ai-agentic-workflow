@@ -347,6 +347,29 @@ kogut_fix_worktrees() {
   find "$base" -mindepth 1 -maxdepth 1 -type d -exec basename {} \;
 }
 
+# The snapshot collect.sh saved, for a script that plans or records from it:
+# prints its path, and refuses one more than an hour old, which no longer says
+# what the repositories hold.
+kogut_fresh_snapshot() {
+  local state="$KOGUT_HOME/.kogut/state.json"
+  [ -s "$state" ] || die "no snapshot at $state: run ./scripts/collect.sh first"
+  jq -e '((if $ENV.KOGUT_NOW then $ENV.KOGUT_NOW | fromdateiso8601 else now end) - (.generated_at | fromdateiso8601)) < 3600' \
+    "$state" >/dev/null 2>&1 || die "the snapshot at $state is more than an hour old: run ./scripts/collect.sh again"
+  echo "$state"
+}
+
+# The upgrade verdicts scripts/verdicts.sh recorded, one JSON object per line.
+# A file that is not one JSON object is left out, never fatal: its update is
+# only reviewed again.
+kogut_verdicts_dir() { echo "$KOGUT_HOME/.kogut/verdicts"; }
+kogut_recorded_verdicts() {
+  local f
+  for f in "$(kogut_verdicts_dir)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$f" 2>/dev/null || true
+  done
+}
+
 # Creates a label in a repository unless it is there already. Needs GH_TOKEN
 # exported with the App's token.
 kogut_ensure_label() {

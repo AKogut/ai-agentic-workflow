@@ -11,6 +11,7 @@ Each decision below shaped kogut, with the reason for it. The rules themselves a
 | Unattended merges for one narrow tier | Five `@types/node` patches should not wait for me to come back at a given hour. A launchd job with no model merges patches to direct dev dependencies past the cooldown, when the title and Dependabot's own commit metadata both say so and the default branch is green. I gave up reviewing those, knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
 | Bash, `gh` and `jq`, no runtime dependencies | The work is API calls and JSON. The scripts stay compatible with the bash 3.2 that ships with macOS. |
 | Code is read from `origin`, never the working copy | A working copy may be on any branch with any local edits. |
+| An update is judged once a week | On 8 Dec 2026 six of ten upgrade reviewers judged again what the day before had judged, the same updates in the same PRs, and spent most of 750k tokens. A verdict is now kept with a fingerprint of what it judged and reused for a week while the same PRs carry the same update. Anything else sends the update to a reviewer again, and a reused verdict is checked like a fresh one before a merge. |
 
 ## How it is kept in check
 
