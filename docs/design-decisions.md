@@ -31,6 +31,8 @@ Each decision below shaped kogut, with the reason for it. The rules themselves a
 |---|---|
 | Logs are read for a name, never carried | A log is untrusted text, so `run-cause.sh` reduces it to a signature's name from a table of real failures, and nothing else reaches the snapshot, a report or an issue. A forged signature can cost one retry at most. |
 | Every failed job is read, within a fixed cost | A run is explained only when each of its failed jobs is. `run-cause.sh` reads the annotations of every failed job, then logs up to 6 MB a run, and never takes one job's text as the cause of another's. |
+| Docs are read for numbers, never carried | A README is untrusted text, so `doc-node.jq` reduces each document to the Node majors it states as requirements, and only the file's path and those numbers reach the snapshot, a report or an issue. Four repositories said Node 22 or 24 while `.nvmrc` said 26; a line that names the pin file must match it, and any other is a floor, stale only above the pin or outside `engines`. |
+| A workflow GitHub refuses to start is its own finding | A refused run (`startup_failure`) has no jobs and no log, and on `pull_request_target` it never reaches the default branch, so ephemeral-k8s-test-envs' Dependabot auto-merge was refused for three days without a word in the report. kogut reads such a workflow's runs on every branch and flags two refusals in a row, or one left for a day, that use the default branch's file or span two branches. It offers no retry, which would be refused the same way. |
 | Secrets go by age, and only by age | GitHub gives a secret's name and date, never its value or expiry. kogut warns at 80 days, says the secret may have expired, and leaves rotating it to me. |
 
 ## How it changes code

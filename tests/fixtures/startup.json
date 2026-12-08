@@ -1,0 +1,338 @@
+{
+  "generated_at": "2026-12-08T12:00:00Z",
+  "owner": "example",
+  "app": "kogut-agent",
+  "policy": {
+    "cooldown_days": 3,
+    "cooldown_skip_severity": "high",
+    "stale_pr_days": 7,
+    "inactivity_warn_days": 45,
+    "run_window": 30,
+    "followup_limit": 3
+  },
+  "node_schedule": null,
+  "repos": [
+    {
+      "name": "ops",
+      "repo": {
+        "default_branch": "main",
+        "pushed_at": "2026-12-08T00:00:00Z",
+        "html_url": "https://example.com/ops",
+        "allow_auto_merge": true,
+        "delete_branch_on_merge": true,
+        "last_commit_at": "2026-12-08T00:00:00Z",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "prs": [],
+      "workflows": [
+        {
+          "id": 1,
+          "name": "Dependabot auto-merge",
+          "path": ".github/workflows/auto-merge.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 2,
+          "name": "PR checks",
+          "path": ".github/workflows/pr.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 3,
+          "name": "Started again",
+          "path": ".github/workflows/again.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 4,
+          "name": "Weekly",
+          "path": ".github/workflows/weekly.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 5,
+          "name": "Fresh",
+          "path": ".github/workflows/fresh.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 6,
+          "name": "Two PRs",
+          "path": ".github/workflows/two.yml",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 7,
+          "name": "Dependabot Updates",
+          "path": "dynamic/dependabot/dependabot-updates",
+          "state": "active",
+          "dispatchable": false
+        },
+        {
+          "id": 8,
+          "name": "Old",
+          "path": ".github/workflows/old.yml",
+          "state": "disabled_manually",
+          "dispatchable": false
+        }
+      ],
+      "runs": {},
+      "startup": {
+        "status": "ok",
+        "runs": {
+          "1": [
+            {
+              "id": 101,
+              "event": "pull_request",
+              "status": "completed",
+              "conclusion": "skipped",
+              "created_at": "2026-12-08T09:59:14Z",
+              "head_branch": "fix/trigger",
+              "url": "https://github.com/example/ops/actions/runs/101"
+            },
+            {
+              "id": 102,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T09:59:13Z",
+              "head_branch": "fix/trigger",
+              "url": "https://github.com/example/ops/actions/runs/102"
+            },
+            {
+              "id": 103,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-07T17:38:15Z",
+              "head_branch": "kogut/docs",
+              "url": "https://github.com/example/ops/actions/runs/103"
+            },
+            {
+              "id": 104,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "cancelled",
+              "created_at": "2026-12-06T10:00:00Z",
+              "head_branch": "kogut/other",
+              "url": "https://github.com/example/ops/actions/runs/104"
+            },
+            {
+              "id": 105,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-05T14:53:59Z",
+              "head_branch": "dependabot/npm_and_yarn/a",
+              "url": "https://github.com/example/ops/actions/runs/105"
+            },
+            {
+              "id": 106,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "success",
+              "created_at": "2026-12-01T13:31:16Z",
+              "head_branch": "dependabot/npm_and_yarn/b",
+              "url": "https://github.com/example/ops/actions/runs/106"
+            },
+            {
+              "id": 107,
+              "event": "pull_request_target",
+              "status": "completed",
+              "conclusion": "skipped",
+              "created_at": "2026-11-19T10:53:51Z",
+              "head_branch": "chore/x",
+              "url": "https://github.com/example/ops/actions/runs/107"
+            }
+          ],
+          "2": [
+            {
+              "id": 201,
+              "event": "pull_request",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T10:00:00Z",
+              "head_branch": "broken/file",
+              "url": "https://github.com/example/ops/actions/runs/201"
+            },
+            {
+              "id": 202,
+              "event": "pull_request",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T09:00:00Z",
+              "head_branch": "broken/file",
+              "url": "https://github.com/example/ops/actions/runs/202"
+            },
+            {
+              "id": 203,
+              "event": "push",
+              "status": "completed",
+              "conclusion": "success",
+              "created_at": "2026-12-07T09:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/203"
+            }
+          ],
+          "3": [
+            {
+              "id": 301,
+              "event": "push",
+              "status": "completed",
+              "conclusion": "success",
+              "created_at": "2026-12-08T10:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/301"
+            },
+            {
+              "id": 302,
+              "event": "push",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-07T10:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/302"
+            }
+          ],
+          "4": [
+            {
+              "id": 401,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-06T03:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/401"
+            },
+            {
+              "id": 402,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "success",
+              "created_at": "2026-11-29T03:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/402"
+            }
+          ],
+          "5": [
+            {
+              "id": 501,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T11:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/501"
+            },
+            {
+              "id": 502,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "success",
+              "created_at": "2026-12-07T11:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/502"
+            }
+          ],
+          "6": [
+            {
+              "id": 601,
+              "event": "pull_request",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T11:00:00Z",
+              "head_branch": "feature/a",
+              "url": "https://github.com/example/ops/actions/runs/601"
+            },
+            {
+              "id": 602,
+              "event": "pull_request",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T10:00:00Z",
+              "head_branch": "feature/b",
+              "url": "https://github.com/example/ops/actions/runs/602"
+            }
+          ],
+          "7": [
+            {
+              "id": 701,
+              "event": "dynamic",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T11:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/701"
+            },
+            {
+              "id": 702,
+              "event": "dynamic",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-08T10:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/702"
+            }
+          ],
+          "8": [
+            {
+              "id": 801,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-12-01T11:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/801"
+            },
+            {
+              "id": 802,
+              "event": "schedule",
+              "status": "completed",
+              "conclusion": "startup_failure",
+              "created_at": "2026-11-30T10:00:00Z",
+              "head_branch": "main",
+              "url": "https://github.com/example/ops/actions/runs/802"
+            }
+          ]
+        }
+      },
+      "required_checks": [
+        "ci"
+      ],
+      "alerts": {
+        "status": "ok",
+        "items": []
+      },
+      "tasks": [],
+      "kogut_issues": [],
+      "dependabot_config": true,
+      "local_clone": {
+        "path": "/nowhere",
+        "present": true
+      },
+      "docs": {
+        "status": "ok",
+        "files": [],
+        "read": 0,
+        "skipped": 0
+      },
+      "social_preview": {
+        "status": "ok",
+        "html": false,
+        "png": false,
+        "html_at": null,
+        "png_at": null
+      },
+      "secrets": {
+        "status": "ok",
+        "items": []
+      }
+    }
+  ]
+}

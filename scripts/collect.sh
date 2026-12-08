@@ -139,6 +139,92 @@ branch_file() {
   return 2
 }
 
+# What the default branch's docs say about Node, and how old the social preview
+# is next to the page it is rendered from, as $dir/docs.json and
+# $dir/social-preview.json. One GraphQL call lists README.md, CONTRIBUTING.md,
+# the Markdown under docs/ to three levels down, and the two preview files with
+# the last commit of each. A second reads the documents chosen: README and
+# CONTRIBUTING first, then docs/ by path, at most 30 files of up to 64 KB each
+# and 512 KB in all. A decision record under adr/ is history rather than a
+# requirement and is not read, and a path outside the usual characters is not
+# requested. Repository text is untrusted, so doc-node.jq reduces each document
+# to the Node majors it states, and only those numbers and the file's path
+# reach the snapshot. A failed read leaves its part unavailable, never empty.
+docs_read() {
+  local repo="$1" branch="$2" dir="$3" listing chosen query fields path texts found files count i=0
+  local args=()
+  echo '{"status": "unavailable", "files": [], "read": 0, "skipped": 0}' >"$dir/docs.json"
+  echo '{"status": "unavailable"}' >"$dir/social-preview.json"
+  [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] || return 0
+  # shellcheck disable=SC2016 # these are GraphQL variables
+  if ! listing="$(gh api graphql -f owner="$owner" -f name="$repo" -f head="$branch" \
+    -f readme="$branch:README.md" -f contributing="$branch:CONTRIBUTING.md" -f docs="$branch:docs" \
+    -f html="$branch:.github/assets/social-preview.html" -f png="$branch:.github/assets/social-preview.png" -f query='
+    query($owner: String!, $name: String!, $head: String!, $readme: String!, $contributing: String!,
+          $docs: String!, $html: String!, $png: String!) {
+      repository(owner: $owner, name: $name) {
+        readme: object(expression: $readme) { ... on Blob { byteSize } }
+        contributing: object(expression: $contributing) { ... on Blob { byteSize } }
+        docs: object(expression: $docs) {
+          ... on Tree { entries { path type size object {
+            ... on Tree { entries { path type size object {
+              ... on Tree { entries { path type size } } } } } } } }
+        }
+        html: object(expression: $html) { ... on Blob { byteSize } }
+        png: object(expression: $png) { ... on Blob { byteSize } }
+        head: object(expression: $head) {
+          ... on Commit {
+            html: history(first: 1, path: ".github/assets/social-preview.html") { nodes { committedDate } }
+            png: history(first: 1, path: ".github/assets/social-preview.png") { nodes { committedDate } }
+          }
+        }
+      }
+    }' 2>/dev/null)" || ! jq -e '.data.repository | type == "object"' <<<"$listing" >/dev/null 2>&1; then
+    return 0
+  fi
+  jq -c '.data.repository | {status: "ok", html: (.html != null), png: (.png != null),
+      html_at: (.head.html.nodes[0].committedDate? // null), png_at: (.head.png.nodes[0].committedDate? // null)}' \
+    <<<"$listing" >"$dir/social-preview.json"
+  chosen="$(jq -c '.data.repository as $r
+    | ([(if $r.readme.byteSize? then {path: "README.md", size: $r.readme.byteSize} else empty end),
+        (if $r.contributing.byteSize? then {path: "CONTRIBUTING.md", size: $r.contributing.byteSize} else empty end)]
+       + ([$r.docs | .. | objects | select(.type? == "blob" and ((.path? // "") | endswith(".md")))
+           | select(.path | split("/")[1:-1] | any(ascii_downcase | IN("adr", "adrs")) | not)
+           | {path, size: (.size // 0)}] | sort_by(.path)))
+    | reduce .[] as $f ({read: [], skipped: 0, bytes: 0};
+        if ($f.path | test("^[A-Za-z0-9._/-]+$") | not) or $f.size > 65536
+          or (.read | length) >= 30 or .bytes + $f.size > 524288
+        then .skipped += 1
+        else .read += [$f.path] | .bytes += $f.size end)' <<<"$listing")"
+  if [ "$(jq '.read | length' <<<"$chosen")" -eq 0 ]; then
+    jq -c '{status: "ok", files: [], read: 0, skipped}' <<<"$chosen" >"$dir/docs.json"
+    return 0
+  fi
+  # One variable and one alias per document, so no path is written into the query.
+  # shellcheck disable=SC2016 # these are GraphQL variables
+  query='query($owner: String!, $name: String!'
+  fields=''
+  while IFS= read -r path; do
+    query="$query, \$f$i: String!"
+    fields="$fields f$i: object(expression: \$f$i) { ... on Blob { text isBinary isTruncated } }"
+    args+=(-f "f$i=$branch:$path")
+    i=$((i + 1))
+  done < <(jq -r '.read[]' <<<"$chosen")
+  query="$query) { repository(owner: \$owner, name: \$name) {$fields } }"
+  # A file that changed into something else between the two calls is skipped.
+  if texts="$(gh api graphql -f owner="$owner" -f name="$repo" "${args[@]}" -f query="$query" 2>/dev/null)" &&
+    jq -e '.data.repository | type == "object"' <<<"$texts" >/dev/null 2>&1 &&
+    found="$(jq -c --argjson chosen "$chosen" '.data.repository as $r
+        | [$chosen.read | to_entries[] | {path: .value,
+            text: ($r["f\(.key)"] | if . == null or .isBinary or .isTruncated then null else .text end)}]' <<<"$texts")" &&
+    files="$(jq -c -f "$KOGUT_ROOT/scripts/doc-node.jq" <<<"$found")" &&
+    count="$(jq '[.[] | select(.text != null)] | length' <<<"$found")"; then
+    jq -cn --argjson files "$files" --argjson chosen "$chosen" --argjson read "$count" \
+      '{status: "ok", files: $files, read: $read, skipped: ($chosen.skipped + ($chosen.read | length) - $read)}' \
+      >"$dir/docs.json"
+  fi
+}
+
 # Raw state of one repository, as JSON on stdout. It runs in a subshell of its
 # own, so a read token stays with its repository.
 collect_repo() {
@@ -233,10 +319,12 @@ collect_repo() {
     if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' <<<"$text"; then pages=true; fi
     # The same "latest" that health in signals.jq judges. Dependabot's own runs
     # are not the repository's CI, but a red one is read like any other, because
-    # its log says when an update cannot be made. No other dynamic run is.
+    # its log says when an update cannot be made. No other dynamic run is. A run
+    # GitHub refused to start has no jobs and no log, so there is nothing to read.
     latest="$(jq -r '.[] | map(select(.status == "completed"
         and (.conclusion | IN("success", "failure", "timed_out", "startup_failure")))) | .[0]
-      | select(. != null and .conclusion != "success") | "\(.id) \(.run_attempt // 1)"' "$dir/runs/$id.json")"
+      | select(. != null and (.conclusion | IN("success", "startup_failure") | not))
+      | "\(.id) \(.run_attempt // 1)"' "$dir/runs/$id.json")"
     cause=null
     case "$path" in
       dynamic/dependabot/*) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
@@ -252,6 +340,45 @@ collect_repo() {
   find "$dir/dispatch" -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/dispatch.json"
   jq --slurpfile d "$dir/dispatch.json" 'map(. + ($d[0][.id | tostring] // {dispatchable: false}))' \
     "$dir/workflows.json" >"$dir/workflows.tmp" && mv "$dir/workflows.tmp" "$dir/workflows.json"
+
+  # Workflows GitHub refused to start (startup_failure), on any branch and from
+  # any event. The runs above are the default branch's only, so a refused
+  # pull_request_target run on a PR's branch never shows there: Dependabot
+  # auto-merge in ephemeral-k8s-test-envs failed that way on every PR from
+  # 5 Dec 2026, unseen for three days. One call lists the repository's newest
+  # refusals. Each active workflow with a file that they name gets one more call,
+  # for its own runs on every branch, newest first, which signals.jq reads for
+  # whether it has started since; one whose default branch has a run that
+  # started after its newest refusal has, and needs no call. At most 5 such
+  # calls, newest refusal first, and past that the read is partial.
+  mkdir -p "$dir/startup"
+  local refused startup_status=ok startup_calls=0
+  if refused="$(gh api "repos/$full/actions/runs?status=startup_failure&per_page=100&exclude_pull_requests=true" \
+    --jq '[.workflow_runs[] | select(.conclusion == "startup_failure") | {workflow_id, created_at}]' 2>/dev/null)"; then
+    while read -r id; do
+      if [ "$startup_calls" -ge 5 ]; then
+        if [ "$startup_status" = ok ]; then startup_status=partial; fi
+        break
+      fi
+      startup_calls=$((startup_calls + 1))
+      if ! gh api "repos/$full/actions/workflows/$id/runs?per_page=$window&exclude_pull_requests=true" \
+        --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, head_branch, url: .html_url}]}" \
+        </dev/null >"$dir/startup/$id.json" 2>/dev/null; then
+        rm -f "$dir/startup/$id.json"
+        startup_status=unavailable
+      fi
+    done < <(jq -r --slurpfile w "$dir/workflows.json" --slurpfile runs "$dir/runs.json" '
+        group_by(.workflow_id) | map({id: .[0].workflow_id, at: (map(.created_at) | max)})
+        | map(. as $f
+            | select(any($w[0][]; .id == $f.id and .state == "active" and (.path | startswith(".github/workflows/"))))
+            | select(((($runs[0][$f.id | tostring] // []) | map(select(.status == "completed"
+                and (.conclusion | IN("success", "failure", "timed_out"))) | .created_at) | max) // "") <= $f.at))
+        | sort_by(.at) | reverse | .[].id' <<<"$refused")
+  else
+    startup_status=unavailable
+  fi
+  find "$dir/startup" -name '*.json' -exec cat {} + | jq -s --arg s "$startup_status" '{status: $s, runs: (add // {})}' \
+    >"$dir/startup.json"
 
   # Required checks come from classic branch protection and from rulesets; the
   # rules endpoint returns only the rulesets that actually apply to the branch.
@@ -427,6 +554,10 @@ collect_repo() {
     read_error=true
   fi
 
+  # What the docs say about Node, judged against that pin in signals.jq, and
+  # the social preview's age next to its page.
+  docs_read "$repo" "$branch" "$dir"
+
   local local_clone=false path
   path="$(kogut_repo_path "$repo")"
   [ -d "$path/.git" ] && local_clone=true
@@ -445,6 +576,9 @@ collect_repo() {
     --slurpfile tasks "$dir/tasks.json" \
     --slurpfile features "$dir/features.json" \
     --slurpfile kogut_issues "$dir/kogut-issues.json" \
+    --slurpfile startup "$dir/startup.json" \
+    --slurpfile docs "$dir/docs.json" \
+    --slurpfile social_preview "$dir/social-preview.json" \
     --argjson last_commit "$last_commit" \
     --argjson dependabot_config "$dependabot_config" \
     --argjson required_unread "$required_unread" \
@@ -460,6 +594,7 @@ collect_repo() {
       prs: $prs[0],
       workflows: $workflows[0],
       runs: $runs[0],
+      startup: $startup[0],
       required_checks: $required[0],
       required_checks_unread: $required_unread,
       alerts: $alerts[0],
@@ -475,7 +610,9 @@ collect_repo() {
         pin: (if $pin == "" then null else $pin end),
         engines: (if $engines == "" then null else $engines end),
         read_error: $read_error
-      }
+      },
+      docs: $docs[0],
+      social_preview: $social_preview[0]
     }'
 }
 

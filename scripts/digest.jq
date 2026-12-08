@@ -3,15 +3,18 @@
 # Output: [{name, status, text}], where status is the colour of the report.
 #
 # Red and green mean what they mean in a /kogut report: red when the default
-# branch is red or there is a critical or high alert, yellow when something
-# waits for the owner or for a /kogut run, green otherwise. A Node line on
-# maintenance is only mentioned; past its end of life or outside engines, it
-# makes the report yellow, and so does a secret old enough that it may have
-# expired. A hold, what auto-merge did today and a kogut PR waiting for the
-# cooldown on what it locks are only said, and do not change the colour. PRs
-# and issues show as numbers, without their titles, so no text from anyone else
-# reaches a channel. The top of the input carries holds, {repo: why}, and
-# auto_merged, today's records from auto-merge.sh.
+# branch is red, a workflow cannot start or there is a critical or high alert,
+# yellow when something waits for the owner or for a /kogut run, green
+# otherwise. A Node line on maintenance is only mentioned; past its end of life
+# or outside engines, it makes the report yellow, and so does a secret old
+# enough that it may have expired, a Node version the docs state that the pin
+# disagrees with, or a social preview older than its page. A part that could
+# not be read is said and changes nothing. A hold, what auto-merge did today
+# and a kogut PR waiting for the cooldown on what it locks are only said, and do
+# not change the colour. PRs and issues show as numbers, without their titles,
+# and docs as their paths and the Node majors they state, so no text from
+# anyone else reaches a channel. The top of the input carries holds,
+# {repo: why}, and auto_merged, today's records from auto-merge.sh.
 
 def link: "[#\(.number)](\(.url))";
 def links: map(link) | join(", ");
@@ -27,6 +30,9 @@ def report($root):
   else
     # Dependabot's own runs are not the repository's CI, as in findings.
     [.ci_failing[] | select(.path | startswith("dynamic/dependabot/") | not)] as $red
+    | [(.ci_startup.workflows // [])[] | select(.flagged)] as $cannot_start
+    | (.docs.stale // []) as $stale_docs
+    | (.social_preview.stale == true) as $stale_preview
     | [.dependabot_prs[] | select(.ready_to_merge)] as $ready
     | [.dependabot_prs[] | select(cooldown_only)] as $waiting
     | [.dependabot_prs[] | select((.ready_to_merge | not) and (cooldown_only | not))] as $stuck
@@ -69,11 +75,19 @@ def report($root):
         list("Other PRs gone stale"; $stale | map("\(link)\(if .draft then " (draft)" else "" end), \(.age_days | floor) days old")),
         list("CI red"; $red | map("[\(.name)](\(.latest_run.url)), \(.failing_streak) in a row"
           + (if (.cause.signature // null) == null then "" else ": \(.cause.kind) (\(.cause.signature))" end))),
+        list("Cannot start"; $cannot_start | map("[\(.name)](\(.latest_run.url)), refused \(.streak) in a row since \(.since[0:10])")),
+        line("Startup failures"; if (.ci_startup.status // "ok") == "unavailable" then "could not be read." else "" end),
         line("Turned off by GitHub"; $disabled | map(.name) | join(", ")),
         line("Alerts"; if $alerts == "" then "" else "[\($alerts)](\(.url)/security/dependabot)" end),
         line("Hygiene"; .hygiene_issues | join("; ")),
         line("Node"; if $node == "" then "" else "`\($rt.pin)` in `\($rt.file)`, \($node)."
           + (if $rt.active_lts then " Active LTS: \($rt.active_lts)." else "" end) end),
+        line("Docs"; if $stale_docs == [] then "" else
+          ($stale_docs | map("`\(.path)` states Node \(.majors | map("\(.)") | join(", "))") | join("; "))
+          + ", but `\(.docs.pin_file)` pins \(.docs.line)." end),
+        line("Docs"; if (.docs.status // "ok") == "unavailable" then "could not be read." else "" end),
+        line("Social preview"; if $stale_preview then
+          "the image last changed on \(.social_preview.png_at[0:10]), and the page it is rendered from on \(.social_preview.html_at[0:10])." else "" end),
         line("Old secrets"; if $old_secrets == [] then "" else
           ($old_secrets | map("`\(.name)`, \(.age_days) days") | join("; "))
           + (if ($old_secrets | length) == 1 then ": old enough that it may have expired."
@@ -88,9 +102,9 @@ def report($root):
     | {
         name,
         status: (
-          if $red != [] or (($s.critical // 0) + ($s.high // 0)) > 0 then "red"
-          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets) != []
-            or .hygiene_issues != [] or $rt.flagged == true then "yellow"
+          if $red != [] or $cannot_start != [] or (($s.critical // 0) + ($s.high // 0)) > 0 then "red"
+          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets + $stale_docs) != []
+            or .hygiene_issues != [] or $rt.flagged == true or $stale_preview then "yellow"
           else "green" end),
         text: ([if $auto_merged == [] then "*Daily digest: read-only, nothing was changed.*"
                 else "*Daily digest: the merges below are all kogut changed.*" end]
@@ -98,6 +112,7 @@ def report($root):
                  (startswith("**On hold") or startswith("**Auto-merged") or startswith("**In cooldown")
                    or startswith("**kogut PRs in cooldown")
                    or startswith("**Merged branches") or startswith("**Secrets:")
+                   or startswith("**Startup failures:") or . == "**Docs:** could not be read."
                    or (startswith("**Node") and $rt.flagged != true)) | not))) == []
              then ["Nothing needs you."] else [] end)
           + $lines | join("\n"))

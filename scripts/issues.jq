@@ -10,6 +10,15 @@ def facts:
     + "- Failed runs in a row on the default branch: \($f.failing_streak) of the last \($f.of_runs)\n"
     + "- Last success: \(if $f.last_success_at then $f.last_success_at[0:10] else "none in the window" end)\n"
     + "- Latest run: [\($f.latest_run.conclusion) on \($f.latest_run.created_at[0:10])](\($f.latest_run.url))"
+  elif .kind == "ci-startup" then .facts as $f
+    | "- Workflow: `\($f.workflow)` (`\($f.path)`)\n"
+    + "- Runs in a row that GitHub refused to start, on any branch: \($f.streak) of the last \($f.of_runs)"
+    + " (\($f.branches) branch\(if $f.branches == 1 then "" else "es" end)"
+    + (if $f.events != [] then ", from \($f.events | map("`\(.)`") | join(", "))" else "" end) + ")\n"
+    + "- Refused since: \($f.since[0:10])\n"
+    + "- Last run that started: \(if $f.last_started_at then $f.last_started_at[0:10] else "none in the runs read" end)\n"
+    + "- Latest run: [\($f.latest_run.event) on \($f.latest_run.created_at[0:10])](\($f.latest_run.url))\n"
+    + "- A run GitHub refuses to start has no jobs and no log, and a retry is refused the same way: the workflow file or the repository's Actions settings has to change."
   elif .kind == "workflow-disabled" then
     "- Workflow: `\(.facts.workflow)` (`\(.facts.path)`)\n- State: `\(.facts.state)`"
   elif .kind == "alerts" then
@@ -29,6 +38,15 @@ def facts:
         else "not in the release schedule" end)
     + (if $f.active_lts then "\n- Active LTS: Node \($f.active_lts)" else "" end)
     + (if $f.engines then "\n- `engines.node`: `\($f.engines)`" + (if $f.conflict then ", which the pin does not satisfy" else "" end) else "" end)
+  elif .kind == "docs-node" then .facts as $f
+    | "- Pin: Node \($f.line) in `\($f.pin_file)`"
+    + (if $f.engines then ", `engines.node`: `\($f.engines)`" else "" end) + "\n"
+    + ([$f.files[] | "- `\(.path)` states Node \(.majors | map("\(.)") | join(", "))"] | join("\n"))
+    + "\n- A Node version the docs state as a requirement must be the pin's line, or, on a line that does not name the pin file, one `engines.node` allows."
+  elif .kind == "docs-social-preview" then
+    "- `.github/assets/social-preview.html` last changed on \(.facts.html_at[0:10])\n"
+    + "- `.github/assets/social-preview.png` last changed on \(.facts.png_at[0:10])\n"
+    + "- The image is rendered from the page, so it may show what the page no longer says."
   elif .kind == "secrets" then
     ([.facts.secrets[] | "- `\(.name)`: last set on \(.updated_at[0:10]), \(.age_days) days ago"] | join("\n"))
     + "\n- GitHub does not say when a secret expires, so this goes by age: from \(.facts.warn_days) days, a token is old enough that it may have expired."
@@ -53,7 +71,10 @@ def closing($today):
   | (if $i then .key[:$i] else .key end) as $kind
   | (if $i then .key[$i + 1:] else "" end) as $what
   | "On \($today) kogut no longer reports this: "
-  + (if $kind == "ci" then "`\($what)` is no longer failing on the default branch."
+  + (if .key | startswith("ci:startup:") then "`\(.key[11:])` starts again."
+     elif .key == "docs:node" then "the docs state no Node version that the pin and `engines` disagree with."
+     elif .key == "docs:social-preview" then "the social preview is as new as the page it is rendered from."
+     elif $kind == "ci" then "`\($what)` is no longer failing on the default branch."
      elif $kind == "workflow-disabled" then "`\($what)` is enabled again."
      elif $kind == "alerts" then "no critical or high Dependabot alerts are open."
      elif $kind == "hygiene" then "no hygiene gaps are left."
@@ -70,9 +91,10 @@ def closing($today):
 #   update  the issue would read differently: new facts, title or diagnosis
 #   keep    the issue already reads as it should
 #   skip    a major the model wrote nothing about
-#   close   an issue whose finding is gone. A runtime finding kogut could not
-#           judge this run, or a secrets or alerts finding when the list could
-#           not be read, is not gone, so its issue is kept.
+#   close   an issue whose finding is gone. A runtime or docs finding kogut
+#           could not judge this run, or a secrets, alerts, startup or social
+#           preview finding when what it rests on could not be read in full, is
+#           not gone, so its issue is kept.
 def plan($d; $issues; $texts; $today; $home):
   [ ($d.findings[] as $f
       | ([$issues[] | select(.key == $f.key)][0]) as $i
@@ -90,6 +112,9 @@ def plan($d; $issues; $texts; $today; $home):
       | if (.key == "runtime:node" and ($d.runtime.judged | not))
           or (.key == "secrets:age" and $d.secrets.status != "ok")
           or (.key == "alerts" and $d.hygiene.dependabot_alerts == "unavailable")
+          or ((.key | startswith("ci:startup:")) and ($d.ci_startup.status // "unavailable") != "ok")
+          or (.key == "docs:node" and ($d.docs.judged | not))
+          or (.key == "docs:social-preview" and ($d.social_preview.status // "unavailable") != "ok")
         then {action: "keep", number, title, url}
         else {action: "close", number, title, url, comment: closing($today)} end)
   ];
