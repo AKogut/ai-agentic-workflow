@@ -81,6 +81,24 @@ def own_text: .body // "" | .[:(index("<details>") // length)];
 def own_updates: [(bump // empty | {package, from, to}), (own_text | body_updates)] | distinct;
 
 # The npm scopes ("@opentelemetry") a PR takes to a new major.
+# "bump node from `6bd9ab4` to `454d0b0`": Dependabot moved an image to a new
+# digest of the same tag, as flakemetry #593 took node:26-alpine. The title
+# names two digests and no version, so the PR says what changed only in the
+# compatibility badge Dependabot writes in its own text: a docker update whose
+# previous and new versions are the one tag. That rebuild is no major, and can
+# be a new release within the tag's line, so it ranks as `digest`, below a
+# major and apart from a patch. An action or a submodule taken from one commit
+# to another has the same title and no such badge, and stays unread: that SHA
+# can be any code. Only a tag of plain characters counts.
+def digest_bump:
+  ([.title | capture("[Bb]ump (?<package>[^ ]+) from `(?<from>[0-9a-f]{7,64})` to `(?<to>[0-9a-f]{7,64})`( in [^ ]+)?$")] | first) as $t
+  | ([own_text | capture("compatibility_score\\?dependency-name=(?<name>[^&)\\s]+)&package-manager=docker&previous-version=(?<prev>[^&)\\s]+)&new-version=(?<new>[^&)\\s]+)\\)")] | first) as $b
+  | if $t == null or $b == null then null
+    elif ($b.name == $t.package or $b.name == ($t.package | @uri)) and $b.prev == $b.new
+      and ($b.new | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+    then {package: $t.package, from: $t.from, to: $t.to, tag: $b.new}
+    else null end;
+
 def major_scopes:
   [(.bump // empty), .updates[] | select(.semver == "major") | .package
     | select(startswith("@")) | split("/")[0]] | unique;
@@ -216,7 +234,9 @@ def dependabot_pr($required; $alerts; $p):
   | (.createdAt | days_since) as $age
   | bump as $bump
   | updates as $updates
-  | ([($bump // empty), $updates[] | .semver] | max_by(semver_rank)) as $semver
+  | digest_bump as $digest
+  | (([($bump // empty), $updates[] | .semver] | max_by(semver_rank))
+      // (if $digest != null then "digest" else null end)) as $semver
   | pr_directory as $dir
   | fixed_alerts($dir; own_updates; $alerts) as $fixes
   | ($p.cooldown_skip_severity | severity_rank) as $skip
@@ -236,6 +256,8 @@ def dependabot_pr($required; $alerts; $p):
       # When the cooldown ends, while it holds the PR back.
       cooldown_ends: (if $held then (.createdAt | fromdateiso8601) + $p.cooldown_days * 86400 | todate else null end),
       bump: $bump,
+      # An image moved to a new digest of the same tag, whose semver is `digest`.
+      digest: $digest,
       updates: $updates,
       semver: $semver,
       directory: $dir,

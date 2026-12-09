@@ -245,6 +245,34 @@ check "a title without versions falls back to the body" \
 check "a PR whose versions cannot be read is never ready" \
   'pr("delta"; 17) | .semver == null and .blockers == ["no versions in the title or the body"]'
 
+# Digests: PR 17 again, past the cooldown and green, under titles and bodies
+# Dependabot writes for an image moved to a new digest of the same tag.
+digest_prs="$(jq '
+  def badge($pm; $from; $to): "[![Dependabot compatibility score](https://dependabot-badges.githubapp.com/badges/compatibility_score?dependency-name=node&package-manager=\($pm)&previous-version=\($from)&new-version=\($to))](https://docs.github.com/x)";
+  (.repos[] | select(.name == "delta") | .prs) as $prs
+  | ($prs[] | select(.number == 17)) as $base
+  | (.repos[] | select(.name == "delta") | .prs) += [
+      $base + {number: 40, title: "chore(deps): bump node from `6bd9ab4` to `454d0b0`",
+        body: "Bumps node from `6bd9ab4` to `454d0b0`.\n\n\n\(badge("docker"; "26-alpine"; "26-alpine"))\n"},
+      $base + {number: 41, title: "ci(deps): bump example/action from `1a2b3c4` to `5d6e7f8`",
+        body: "Bumps [example/action](https://github.com/example/action) from `1a2b3c4` to `5d6e7f8`.\n\(badge("github_actions"; "1a2b3c4"; "5d6e7f8"))\n"},
+      $base + {number: 42, title: "chore(deps): bump node from `6bd9ab4` to `454d0b0` in /docker",
+        body: "Bumps node from `6bd9ab4` to `454d0b0`.\n\(badge("docker"; "26-alpine"; "27-alpine"))\n"},
+      $base + {number: 43, title: "chore(deps): bump node from `6bd9ab4` to `454d0b0`",
+        body: "Bumps node from `6bd9ab4` to `454d0b0`.\n<details>\n\(badge("docker"; "26-alpine"; "26-alpine"))\n</details>\n"}
+    ]' tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "an image moved to a new digest of the same tag ranks as digest, and is ready" \
+  'pr("delta"; 40) | .semver == "digest" and .bump == null and .blockers == [] and .ready_to_merge
+     and .digest == {package: "node", from: "6bd9ab4", to: "454d0b0", tag: "26-alpine"}' "$digest_prs"
+check "a digest update stays out of the unattended tier" \
+  'pr("delta"; 40) | .auto_merge.eligible | not' "$digest_prs"
+check "an action taken from one commit to another stays unread" \
+  'pr("delta"; 41) | .semver == null and .digest == null and .blockers == ["no versions in the title or the body"]' "$digest_prs"
+check "a digest bump whose tag changed is no digest update" \
+  'pr("delta"; 42) | .semver == null and .digest == null and (.ready_to_merge | not)' "$digest_prs"
+check "a badge quoted below the text Dependabot writes is not read" \
+  'pr("delta"; 43) | .semver == null and .digest == null and (.ready_to_merge | not)' "$digest_prs"
+
 echo
 echo "majors split across PRs"
 check "PRs that take one npm scope to a new major point at each other" \
