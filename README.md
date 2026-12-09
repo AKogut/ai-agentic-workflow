@@ -36,7 +36,7 @@
 
 What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
 
-| **82** | **90** | **46** | **66** | **858** |
+| **82** | **90** | **46** | **66** | **863** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
