@@ -50,7 +50,7 @@ Over the same weeks 468 Dependabot alerts were closed across the seven repositor
 - **Built for hostile input.** Release notes, PR bodies and CI logs are treated as untrusted. A log is reduced to the name of a known failure before anything is stored, and Discord posts go out with mentions off.
 - **A team of agents, planned in code.** One main agent hands the reading to others in parallel: a doctor per red workflow, a reviewer per upgrade, a fixer per PR or task, and a reviewer for every change. A planner in code decides who gets what, and only the main session acts.
 - **Tested like production code.** Policy checks run with the clock pinned, alongside ShellCheck, a gitleaks scan of the full history and required checks on a protected `main`.
-- **No infrastructure.** No server, no API key and no cloud runner. It runs in a local Claude Code session on my subscription, and the daily job runs on launchd without the model.
+- **No infrastructure.** No server, no API key and no cloud runner. It runs in a local Claude Code session on my subscription, and only when I start it: nothing runs on a schedule.
 
 ## Why
 
@@ -118,7 +118,7 @@ Each repository gets a report on every run, even when nothing needs doing, so a 
 | **Task** `kogut-task` | my label on an issue | maintenance or a migration: a PR, or an answer on the issue | me |
 | **Feature** `kogut-feature` | my label, then `kogut-plan-approved` | a plan first, code only after I approve it, as a draft PR that only CI runs, in the five repositories `policy.feature.repos` names | me |
 | **Ideas** `/kogut ideas` | me, on demand | a scout per repository in the feature lane proposes a few ideas as `kogut-idea` issues | nothing to merge: my `kogut-feature` label sends one to the feature lane |
-| **Daily job** | launchd at 09:00 | the unattended patch tier, then the digest, with no model | the job, within that tier |
+| **Daily job** `./scripts/daily.sh` | me, on demand (off launchd since 9 Dec 2026) | the unattended patch tier, then the digest, with no model | the job, within that tier |
 
 kogut also takes on two kinds of its own issues without a label: critical and high alerts that no open Dependabot PR fixes, and a major bump that needs a migration. I still merge every PR kogut opens.
 
@@ -181,7 +181,7 @@ The full threat table is in [SECURITY.md](SECURITY.md).
 | Approvals are permission prompts | A sentence in a prompt can be argued with. An `ask` rule in the harness cannot. |
 | A GitHub App instead of my token | The history shows what the agent did and what I did. The App holds only the permissions kogut needs and cannot bypass a ruleset. |
 | Agents prepare in parallel, one session acts | An agent that acts on its own would spend my approval. Code decides what runs at once, a reviewer reads each diff, and one session acts. |
-| Unattended merges for one narrow tier | Patches to direct dev dependencies past the cooldown merge without me, from a launchd job with no model. I gave up reviewing those knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
+| Unattended merges for one narrow tier | Patches to direct dev dependencies past the cooldown merge without my review of each, whenever I run the daily job, with no model. I gave up reviewing those knowingly: a bad patch that outlasts the cooldown and passes CI lands without anyone looking. |
 | Logs are read for a name, never carried | A log is untrusted text, so it is reduced to a signature's name from a table of real failures, and nothing else reaches a report or an issue. |
 
 The full list, grouped by theme, is in [docs/design-decisions.md](docs/design-decisions.md).
@@ -193,7 +193,7 @@ The full list, grouped by theme, is in [docs/design-decisions.md](docs/design-de
 | Agent runtime | Claude Code: a skill for the procedure, five agent roles, a saved workflow, permission rules and a permission hook |
 | Logic and actions | bash 3.2, `jq`, `gh` (REST and GraphQL), `curl`, `openssl` for the App's JWT |
 | GitHub | a GitHub App with installation tokens narrowed per action, rulesets, Dependabot |
-| Scheduling | launchd, for the daily job only |
+| Scheduling | none since 9 Dec 2026: kogut runs only when I start it. `digest-schedule.sh` can still put the daily job on launchd |
 | Reporting | Discord webhooks: one channel per repository and one for the summary |
 | Quality | a policy test runner with a pinned clock, ShellCheck, gitleaks and GitHub Actions |
 
@@ -266,7 +266,7 @@ I steer kogut on GitHub with labels, and only a label I added counts.
 | `./scripts/digest-schedule.sh run` | Runs the daily job once, now, even if it ran today |
 | `./scripts/digest-schedule.sh status` | Shows whether the job is installed and when it last ran |
 | `./scripts/digest-schedule.sh uninstall` | Takes the job off launchd |
-| `./scripts/daily.sh [--catch-up HH:MM]` | The daily job itself: the unattended merges, then the digest, with no model |
+| `./scripts/daily.sh [--catch-up HH:MM]` | The daily job itself: the unattended merges, then the digest, with no model. I run it by hand |
 | `./scripts/digest.sh [--dry-run] [repo ...]` | Posts each repository's state to its channel, and the summary when no repository is named. `--dry-run` prints instead |
 | `./scripts/collect.sh [repo ...]` | Reads the repositories and prints the signals, saving the snapshot to `.kogut/state.json` |
 | `./scripts/progress.sh [--days N \| --since YYYY-MM-DD] [--json] [repo ...]` | The progress report without a session |

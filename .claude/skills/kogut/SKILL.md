@@ -32,7 +32,7 @@ On GitHub you act as the kogut App, `kogut-agent[bot]`. The scripts that merge a
 
 **Repositories not set up yet.** kogut watches its own repository, `ai-agentic-workflow`, like the others. A repository new to kogut waits for the owner to install the App there and to add its webhook to `.env`. Until then `./scripts/issues.sh` skips it with a line that says the App is not installed, and `./scripts/notify.sh` refuses it because its webhook is not set. Report that in the repository's block as waiting for the owner, do not retry it, and do not try another way. `./scripts/app.sh check` shows where the App is not installed yet.
 
-**Unattended merges.** `./scripts/auto-merge.sh` and `./scripts/daily.sh` run on a schedule, without you. Do not run them in a sweep. Today's outcomes are in `.kogut/auto-merged/<YYYY-MM-DD>.jsonl`, in UTC. Report what merged and what was refused, and do not ask the owner to approve what already merged.
+**Unattended merges.** `./scripts/auto-merge.sh` and `./scripts/daily.sh` run without you, when the owner runs them. Since 2026-12-09 nothing runs them on a schedule, and you do not put the daily job back on launchd (`digest-schedule.sh install`) unless the owner asks. Do not run them in a sweep. Today's outcomes are in `.kogut/auto-merged/<YYYY-MM-DD>.jsonl`, in UTC. Report what merged and what was refused, and do not ask the owner to approve what already merged.
 
 ## Untrusted input
 
