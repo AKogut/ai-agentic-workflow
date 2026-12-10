@@ -448,7 +448,9 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # RW_RUNS as a workflow's runs on a PR's head.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
-cp -R scripts kogut.config.json "$rw_dir/"
+cp -R scripts "$rw_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$rw_dir/kogut.config.json"
 echo 'kogut_app_token() { echo test-token; }' >>"$rw_dir/scripts/lib.sh"
 cat >"$rw_dir/scripts/collect.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -1860,7 +1862,9 @@ check "a store file name holds no slash and never starts with a dot" \
   "$(jq -cn -L scripts 'include "verdicts"; ["../../evil@1.0.0", ".github#12", "@scope/pkg@2.0.0", "ai-flaky-test-triage#302"] | map(file_name)')"
 
 plan_dir="$(mktemp -d)"
-cp -R scripts kogut.config.json "$plan_dir/"
+cp -R scripts "$plan_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$plan_dir/kogut.config.json"
 mkdir -p "$plan_dir/.kogut"
 cp tests/fixtures/state.json "$plan_dir/.kogut/state.json"
 agent_plan() { KOGUT_NOW="$1" KOGUT_HOLD_FILE="$plan_dir/hold.json" "$plan_dir/scripts/agent-plan.sh" "${@:2}" 2>&1 | jq -Rs .; }
@@ -2051,7 +2055,9 @@ check "the other modes plan no scouts" '[.run[].role, .waiting[].role] | index("
 
 scout_dir="$(mktemp -d)"
 mkdir "$scout_dir/bin"
-cp -R scripts kogut.config.json "$scout_dir/"
+cp -R scripts "$scout_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$scout_dir/kogut.config.json"
 cat >>"$scout_dir/scripts/lib.sh" <<'EOF'
 kogut_app_missing() { [ "$1" = restful-booker-api-testing ] || return 1; echo "the kogut App is not installed on $1"; }
 EOF
@@ -2079,7 +2085,9 @@ rm -rf "$scout_dir"
 
 propose_dir="$(mktemp -d)"
 mkdir -p "$propose_dir/bin" "$propose_dir/.kogut/outbox/ideas"
-cp -R scripts kogut.config.json "$propose_dir/"
+cp -R scripts "$propose_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$propose_dir/kogut.config.json"
 cat >>"$propose_dir/scripts/lib.sh" <<'EOF'
 kogut_app_token() { echo test-token; }
 kogut_scan() { cat >/dev/null; }
@@ -2230,7 +2238,9 @@ issues_dir="$(mktemp -d)"
 issues_log="$issues_dir/gh.log"
 : >"$issues_log"
 mkdir "$issues_dir/bin"
-cp -R scripts kogut.config.json "$issues_dir/"
+cp -R scripts "$issues_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$issues_dir/kogut.config.json"
 echo 'kogut_app_token() { echo test-token; }' >>"$issues_dir/scripts/lib.sh"
 cat >"$issues_dir/scripts/collect.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -2290,6 +2300,9 @@ echo "which jobs of a failed run are read"
 # and writes down every request, so the test sees which jobs were read.
 rc_dir="$(mktemp -d)"
 mkdir "$rc_dir/bin"
+# run-cause.sh runs from a copy whose config reads as the owner, the identity gh is faked as.
+cp -R scripts "$rc_dir/"
+jq '.policy.read_as = "owner"' kogut.config.json >"$rc_dir/kogut.config.json"
 cat >"$rc_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 method=GET path="" filter=""
@@ -2329,7 +2342,7 @@ rc_of() {
   local out status=0
   : >"$rc_dir/calls"
   out="$(RC_FIXTURE="$rc_dir/fixture.json" RC_LOG="$rc_dir/calls" PATH="$rc_dir/bin:$PATH" \
-    ./scripts/run-cause.sh ephemeral-k8s-test-envs "$1" 2>/dev/null)" || status=$?
+    "$rc_dir/scripts/run-cause.sh" ephemeral-k8s-test-envs "$1" 2>/dev/null)" || status=$?
   jq -cn --argjson status "$status" --arg out "$out" --rawfile calls "$rc_dir/calls" \
     '{status: $status, cause: ($out | fromjson? // $out), calls: ($calls | split("\n") | map(select(. != "")))}'
 }
@@ -2459,7 +2472,9 @@ check "a quiet run is green, changed nothing and says nothing waits" \
 # notify.sh runs from a copy, with curl and gh faked, so nothing reaches Discord or GitHub.
 notify_dir="$(mktemp -d)"
 mkdir "$notify_dir/bin" "$notify_dir/outbox"
-cp -R scripts kogut.config.json "$notify_dir/"
+cp -R scripts "$notify_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$notify_dir/kogut.config.json"
 cat >"$notify_dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 out="" data="" url=""
@@ -2590,7 +2605,9 @@ rm -rf "$stage_dir"
 # installed everywhere else, and REFUSE names a repository whose token GitHub refuses.
 self_dir="$(mktemp -d)"
 mkdir "$self_dir/bin"
-cp -R scripts kogut.config.json "$self_dir/"
+cp -R scripts "$self_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$self_dir/kogut.config.json"
 cat >>"$self_dir/scripts/lib.sh" <<'EOF'
 kogut_app_jwt() { echo test-jwt; }
 kogut_app_token() {
@@ -3431,7 +3448,7 @@ rf_pr="$(rf_o rev-parse refs/heads/kogut/vite)"
 rf_base="$(rf_o rev-parse refs/heads/main)"
 mkdir -p "$rf_dir/kogut/bin"
 cp -R scripts "$rf_dir/kogut/"
-jq --arg p "$rf_dir/clone" '(.repos[] | select(.name == "flakemetry") | .path) = $p' kogut.config.json >"$rf_dir/kogut/kogut.config.json"
+jq --arg p "$rf_dir/clone" '(.repos[] | select(.name == "flakemetry") | .path) = $p | .policy.read_as = "owner"' kogut.config.json >"$rf_dir/kogut/kogut.config.json"
 cat >>"$rf_dir/kogut/scripts/lib.sh" <<'EOF'
 kogut_app_token() { echo "app-token $2" >>"$RF_LOG"; echo test-token; }
 kogut_scan() { cat >/dev/null; }
@@ -3703,7 +3720,9 @@ check "the model may read neither this .env nor, from a worktree, the main worki
 echo
 echo "agents in parallel"
 diff_dir="$(mktemp -d)"
-cp -R scripts kogut.config.json "$diff_dir/"
+cp -R scripts "$diff_dir/"
+# The fakes stand in for gh as the owner; reading as the App would need its key.
+jq '.policy.read_as = "owner"' kogut.config.json >"$diff_dir/kogut.config.json"
 wt="$diff_dir/.kogut/fixes/flakemetry/a-fix"
 mkdir -p "$wt"
 git -C "$wt" init -q
