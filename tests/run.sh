@@ -2300,6 +2300,9 @@ echo "which jobs of a failed run are read"
 # and writes down every request, so the test sees which jobs were read.
 rc_dir="$(mktemp -d)"
 mkdir "$rc_dir/bin"
+# run-cause.sh runs from a copy whose config reads as the owner, the identity gh is faked as.
+cp -R scripts "$rc_dir/"
+jq '.policy.read_as = "owner"' kogut.config.json >"$rc_dir/kogut.config.json"
 cat >"$rc_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 method=GET path="" filter=""
@@ -2339,7 +2342,7 @@ rc_of() {
   local out status=0
   : >"$rc_dir/calls"
   out="$(RC_FIXTURE="$rc_dir/fixture.json" RC_LOG="$rc_dir/calls" PATH="$rc_dir/bin:$PATH" \
-    ./scripts/run-cause.sh ephemeral-k8s-test-envs "$1" 2>/dev/null)" || status=$?
+    "$rc_dir/scripts/run-cause.sh" ephemeral-k8s-test-envs "$1" 2>/dev/null)" || status=$?
   jq -cn --argjson status "$status" --arg out "$out" --rawfile calls "$rc_dir/calls" \
     '{status: $status, cause: ($out | fromjson? // $out), calls: ($calls | split("\n") | map(select(. != "")))}'
 }
@@ -3445,7 +3448,7 @@ rf_pr="$(rf_o rev-parse refs/heads/kogut/vite)"
 rf_base="$(rf_o rev-parse refs/heads/main)"
 mkdir -p "$rf_dir/kogut/bin"
 cp -R scripts "$rf_dir/kogut/"
-jq --arg p "$rf_dir/clone" '(.repos[] | select(.name == "flakemetry") | .path) = $p' kogut.config.json >"$rf_dir/kogut/kogut.config.json"
+jq --arg p "$rf_dir/clone" '(.repos[] | select(.name == "flakemetry") | .path) = $p | .policy.read_as = "owner"' kogut.config.json >"$rf_dir/kogut/kogut.config.json"
 cat >>"$rf_dir/kogut/scripts/lib.sh" <<'EOF'
 kogut_app_token() { echo "app-token $2" >>"$RF_LOG"; echo test-token; }
 kogut_scan() { cat >/dev/null; }
