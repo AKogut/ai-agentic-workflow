@@ -153,6 +153,48 @@ kogut_default_branch() {
   echo "$branch"
 }
 
+# The Node pin nearest a project: .nvmrc, else .node-version, in the project's
+# directory or the closest one above it, up to the root, as nvm looks for it.
+# Prints the file, relative to the root, a tab and the pin, read as collect.sh
+# reads it: the first word of the first line that is no comment. Prints
+# nothing when no directory has one. Arguments: the project, then the root.
+kogut_node_pin() {
+  local dir root file pin
+  dir="$(cd "$1" && pwd -P)" && root="$(cd "$2" && pwd -P)" || return 1
+  while :; do
+    for file in .nvmrc .node-version; do
+      if [ -f "$dir/$file" ]; then
+        pin="$(awk '{ sub(/\r$/, "") } NF && $1 !~ /^#/ { print substr($1, 1, 40); exit }' "$dir/$file")"
+        dir="${dir#"$root"}"
+        printf '%s\t%s\n' "${dir#/}${dir:+/}$file" "$pin"
+        return 0
+      fi
+    done
+    [ "$dir" != "$root" ] && [ "$dir" != / ] || return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
+# The bin directory of the newest Node installed here that a pin names, so a
+# package manager runs as the repository's CI runs it through setup-node: "26"
+# takes any 26.x, "26.14" any 26.14.x and "26.14.0" that release alone, with or
+# without a leading v. It looks at nvm's installs and the node on PATH, and
+# installs nothing. Fails with 2 for a pin that names no version, such as
+# lts/*, and with 1 when nothing installed matches.
+kogut_node_bin() {
+  local pin="${1#v}" path_dir="" dir version found=""
+  [[ "$pin" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || return 2
+  if command -v node >/dev/null 2>&1; then path_dir="$(dirname "$(command -v node)")"; fi
+  for dir in "${NVM_DIR:-$HOME/.nvm}"/versions/node/v*/bin "$path_dir"; do
+    [ -n "$dir" ] && [ -x "$dir/node" ] && [ -x "$dir/npm" ] || continue
+    version="$("$dir/node" --version 2>/dev/null)" || continue
+    version="${version#v}"
+    case "$version." in "$pin".*) found="$found$version $dir"$'\n' ;; esac
+  done
+  [ -n "$found" ] || return 1
+  printf '%s' "$found" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-
+}
+
 # Scans text on stdin with gitleaks and this project's rules. Prints the
 # redacted report and fails when it finds a secret, so nothing kogut writes on
 # GitHub can carry one.

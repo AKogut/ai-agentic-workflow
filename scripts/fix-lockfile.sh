@@ -10,7 +10,11 @@
 # <dir> is the project inside the worktree, its root by default. npm
 # (package-lock.json) and pnpm (pnpm-lock.yaml) are supported. pnpm has to be
 # the version the repository's packageManager names, and npm has to write the
-# lockfile version already there, so the lockfile keeps its format. The
+# lockfile version already there, so the lockfile keeps its format. npm runs
+# on the Node the project pins in .nvmrc or .node-version, the newest release
+# of it installed here, as the repository's CI runs it: another npm writes
+# another lockfile. Without a pin it runs on the Node on PATH, and with a pin
+# nothing installed matches, it refuses and names the version to install. The
 # script refuses when the fix touches .npmrc or a pnpmfile, which change how
 # the package manager runs. Afterwards it lists the versions that changed, the
 # releases newly locked that npm published less than cooldown_days ago, which
@@ -52,10 +56,13 @@ else
 fi
 [ ! -f "$project/yarn.lock" ] || echo "note: $dir/yarn.lock is left as it is"
 
-# No GitHub token reaches the package manager, and no scripts, audit or notices run.
+# No GitHub token reaches the package manager, and no scripts, audit or notices
+# run. node_bin, when set, puts the pinned Node and its npm first on PATH.
+node_bin=""
 run() {
-  (cd "$project" && env -u GH_TOKEN -u GITHUB_TOKEN npm_config_ignore_scripts=true npm_config_audit=false \
-    npm_config_fund=false npm_config_update_notifier=false "$@")
+  (cd "$project" && PATH="${node_bin:+$node_bin:}$PATH" && export PATH &&
+    env -u GH_TOKEN -u GITHUB_TOKEN npm_config_ignore_scripts=true npm_config_audit=false \
+      npm_config_fund=false npm_config_update_notifier=false "$@")
 }
 
 # name → versions in a lockfile, as JSON, for the summary below.
@@ -90,8 +97,27 @@ case "$manager" in
     run pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile --reporter=append-only
     ;;
   npm)
+    # The npm of the Node the repository pins, as setup-node gives its CI. On
+    # 10 Dec 2026 the npm on PATH, 10.9.4 from Node 22, rewrote 132 lines of
+    # mobile-task-manager-automation's appium-tests lockfile for a one-package
+    # override: it dropped the libc fields npm 11 writes, marked packages dev,
+    # and locked again a minimatch an override had lifted past its advisory.
+    pin="$(kogut_node_pin "$project" "$worktree")" || die "cannot look for a Node pin above $dir"
+    if [ -n "$pin" ]; then
+      pin_file="${pin%%$'\t'*}" pin="${pin#*$'\t'}"
+      status=0
+      node_bin="$(kogut_node_bin "$pin")" || status=$?
+      case "$status" in
+        0) source_of_node="as $pin_file pins ($pin)" ;;
+        2) die "$pin_file pins Node '$pin', which names no version this script can match (26, 26.14 or 26.14.0)" ;;
+        *) die "$pin_file pins Node $pin, and no Node installed here matches it; the owner installs it (nvm install $pin), then run this again" ;;
+      esac
+    else
+      source_of_node="from PATH: no .nvmrc or .node-version above $dir"
+    fi
+    echo "--- npm $(run npm --version) on Node $(run node --version), $source_of_node"
     format="$(jq -r '.lockfileVersion' "$project/package-lock.json")"
-    [ "$format" = 3 ] || die "$dir/package-lock.json is lockfile version $format, and npm $(npm --version) writes 3"
+    [ "$format" = 3 ] || die "$dir/package-lock.json is lockfile version $format, and npm $(run npm --version) writes 3"
     run npm install --package-lock-only --ignore-scripts --no-audit --no-fund
     ;;
 esac
