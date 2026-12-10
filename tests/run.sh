@@ -3796,5 +3796,67 @@ check "every script names the permissions its token needs" \
 rm -rf "$at_dir"
 
 echo
+echo "the Node a lockfile fix runs on"
+# Fake installs: nvm's under NVM_DIR, and a node first on PATH. Each node only
+# prints its version, and gh and jq are linked in for lib.sh to load.
+nb_dir="$(mktemp -d)"
+mkdir -p "$nb_dir/path"
+for v in 22.22.0 26.13.0 26.14.0; do
+  mkdir -p "$nb_dir/nvm/versions/node/v$v/bin"
+  printf '#!/bin/sh\necho v%s\n' "$v" >"$nb_dir/nvm/versions/node/v$v/bin/node"
+  : >"$nb_dir/nvm/versions/node/v$v/bin/npm"
+done
+mkdir -p "$nb_dir/nvm/versions/node/v26.15.0/bin"
+printf '#!/bin/sh\necho v26.15.0\n' >"$nb_dir/nvm/versions/node/v26.15.0/bin/node"
+printf '#!/bin/sh\necho v25.6.1\n' >"$nb_dir/path/node"
+: >"$nb_dir/path/npm"
+chmod +x "$nb_dir"/nvm/versions/node/*/bin/* "$nb_dir"/path/*
+ln -s "$(command -v gh)" "$nb_dir/path/gh"
+ln -s "$(command -v jq)" "$nb_dir/path/jq"
+# A repository: a pin at its root behind a comment and CRLF endings, none in
+# appium-tests, its own in sub/, both files in both/, and a tree without one.
+mkdir -p "$nb_dir/repo/appium-tests" "$nb_dir/repo/sub/deep" "$nb_dir/repo/both" "$nb_dir/bare/project"
+printf '# CI reads this\r\nv26.14.0\r\n' >"$nb_dir/repo/.nvmrc"
+printf '24\n' >"$nb_dir/repo/sub/.node-version"
+printf '22\n' >"$nb_dir/repo/both/.nvmrc"
+printf '24\n' >"$nb_dir/repo/both/.node-version"
+nb_run() {
+  local out status
+  set +e
+  out="$(cd "$nb_dir" && NVM_DIR="$nb_dir/nvm" PATH="$nb_dir/path:/usr/bin:/bin" \
+    bash -c 'source "$0/scripts/lib.sh"; "$@"' "$OLDPWD" "$@" 2>/dev/null)"
+  status=$?
+  set -e
+  jq -n --arg out "$out" --argjson status "$status" --arg dir "$nb_dir" '{status: $status, out: $out, dir: $dir}'
+}
+check "a major pin takes the newest release of its line installed" \
+  '.status == 0 and .out == "\(.dir)/nvm/versions/node/v26.14.0/bin"' "$(nb_run kogut_node_bin 26)"
+check "a pin to a minor or to a release takes only that, with or without a v" \
+  '.[0].out == "\(.[0].dir)/nvm/versions/node/v26.13.0/bin" and .[1].out == "\(.[1].dir)/nvm/versions/node/v26.14.0/bin"' \
+  "$(jq -s . <<<"$(nb_run kogut_node_bin 26.13)$(nb_run kogut_node_bin v26.14.0)")"
+check "a pin matches whole numbers, so 26.1 is not 26.13 and 2 is not 22" \
+  'map(.status) == [1, 1]' "$(jq -s . <<<"$(nb_run kogut_node_bin 26.1)$(nb_run kogut_node_bin 2)")"
+check "an install without npm does not count" \
+  '.status == 1 and .out == ""' "$(nb_run kogut_node_bin 26.15)"
+check "the node on PATH counts as an install" \
+  '.status == 0 and .out == "\(.dir)/path"' "$(nb_run kogut_node_bin 25)"
+check "a pin nothing installed matches fails, and nothing is installed" \
+  '.status == 1 and .out == ""' "$(nb_run kogut_node_bin 24)"
+check "a pin that names no version is refused apart" \
+  'map(.status) == [2, 2, 2]' \
+  "$(jq -s . <<<"$(nb_run kogut_node_bin 'lts/*')$(nb_run kogut_node_bin node)$(nb_run kogut_node_bin '')")"
+check "a project without a pin of its own takes the root's, read past comments and CRLF" \
+  '.status == 0 and .out == ".nvmrc\tv26.14.0"' "$(nb_run kogut_node_pin repo/appium-tests repo)"
+check "the pin nearest the project wins, from any depth below it" \
+  '.status == 0 and .out == "sub/.node-version\t24"' "$(nb_run kogut_node_pin repo/sub/deep repo)"
+check ".nvmrc comes before .node-version in one directory" \
+  '.out == "both/.nvmrc\t22"' "$(nb_run kogut_node_pin repo/both repo)"
+check "a tree without a pin prints nothing and succeeds" \
+  '.status == 0 and .out == ""' "$(nb_run kogut_node_pin bare/project bare)"
+check "a pin above the root is not read" \
+  '.status == 0 and .out == ""' "$(nb_run kogut_node_pin repo/appium-tests repo/appium-tests)"
+rm -rf "$nb_dir"
+
+echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

@@ -288,7 +288,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `fix-start.sh <repo> <slug>` | Starts a fix: a worktree at the default branch, one per repository at a time |
 | `fix-start.sh <repo> --pr <number> [--refresh]` | Starts a follow-up to one of kogut's PRs. `--refresh` merges the base in, for a PR in conflict |
 | `fix-start.sh <repo> <slug> --discard` | Removes a fix that will not be opened |
-| `fix-lockfile.sh <repo> <slug> [<dir>]` | Regenerates a lockfile in the fix worktree in lockfile-only mode, with scripts and hooks off, and prints the releases younger than the cooldown |
+| `fix-lockfile.sh <repo> <slug> [<dir>]` | Regenerates a lockfile in the fix worktree in lockfile-only mode, with scripts and hooks off and npm on the Node the repository pins, and prints the releases younger than the cooldown |
 | `fix-diff.sh <repo> <slug>` | Prints the change a fix holds, for the reviewer, without touching the worktree |
 | `open-fix-pr.sh <repo> <slug> [--workflows] [--task <issue>]` | Scans the change with gitleaks and opens it as a PR. `--workflows` is needed for a change under `.github/workflows/` |
 | `open-fix-pr.sh <repo> <slug> --feature <issue>` | Opens a feature as a draft PR, only for a plan I approved, within the size limits and never touching a workflow |
