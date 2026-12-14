@@ -450,8 +450,10 @@ collect_repo() {
     dispatchable=false scheduled=false cancels=false pages=false
     if grep -Eq '^[^#]*workflow_dispatch' <<<"$text"; then dispatchable=true; fi
     if grep -Eq '^[^#]*cron:' <<<"$text"; then scheduled=true; fi
-    # An expression can turn it on as well, so only a plain false is off.
-    if grep -E '^[^#]*cancel-in-progress:' <<<"$text" | grep -Evq ':[[:space:]]*false'; then cancels=true; fi
+    # An expression can turn it on as well, so only a plain false is off. The
+    # second grep reads all its input: with -q it could exit before the first is
+    # done writing, and under pipefail the first one's SIGPIPE would read as no.
+    if grep -E '^[^#]*cancel-in-progress:' <<<"$text" | grep -Ev ':[[:space:]]*false' >/dev/null; then cancels=true; fi
     if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' <<<"$text"; then pages=true; fi
     # The same "latest" that health in signals.jq judges. Dependabot's own runs
     # are not the repository's CI, but a red one is read like any other, because
