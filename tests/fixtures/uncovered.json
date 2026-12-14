@@ -66,6 +66,51 @@
         {"number": 3, "title": "chore(deps): bump qs from 6.9.7 to 6.14.1", "body": "Bumps qs from 6.9.7 to 6.14.1.", "author": {"login": "app/dependabot"}, "isDraft": false, "createdAt": "2026-10-20T12:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [], "headRefName": "dependabot/npm_and_yarn/qs-6.14.1", "headRefOid": "0000000000000000000000000000000000000003", "url": "https://example.com/ranges/pull/3", "comments": []},
         {"number": 4, "title": "chore(deps-dev): bump vite from 8.3.4 to 8.3.5", "body": "Bumps vite from 8.3.4 to 8.3.5.", "author": {"login": "app/dependabot"}, "isDraft": false, "createdAt": "2026-10-20T12:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [], "headRefName": "dependabot/npm_and_yarn/vite-8.3.5", "headRefOid": "0000000000000000000000000000000000000004", "url": "https://example.com/ranges/pull/4", "comments": []}
       ]
+    },
+    {
+      "name": "stuck",
+      "repo": {"default_branch": "main", "pushed_at": "2026-10-29T00:00:00Z", "allow_auto_merge": true, "delete_branch_on_merge": true, "last_commit_at": "2026-10-29T00:00:00Z", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "html_url": "https://example.com/stuck"},
+      "workflows": [],
+      "runs": {},
+      "required_checks": ["ci"],
+      "dependabot_config": true,
+      "local_clone": {"path": "/nowhere", "present": true},
+      "tasks": [],
+      "kogut_issues": [
+        {"number": 60, "title": "Security: medium Dependabot alerts Dependabot cannot update", "author": {"login": "app/kogut-agent"}, "url": "https://example.com/stuck/issues/60", "body": "Diagnosis.\n\n<!-- kogut-facts -->\nfacts\n<!-- kogut-finding: alerts -->", "comments": []}
+      ],
+      "alerts": {"status": "ok", "items": [
+        {"number": 1, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/1", "manifest": "pnpm-lock.yaml"},
+        {"number": 2, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/2", "manifest": "examples/wdio9/package-lock.json"},
+        {"number": 3, "severity": "medium", "package": "ws", "summary": "s", "patched": "8.17.1", "vulnerable": "< 8.17.1", "url": "https://example.com/stuck/security/dependabot/3", "manifest": "app/package-lock.json"},
+        {"number": 4, "severity": "low", "package": "minimatch", "summary": "s", "patched": "10.2.6", "vulnerable": "< 10.2.6", "url": "https://example.com/stuck/security/dependabot/4", "manifest": "package-lock.json"},
+        {"number": 5, "severity": "medium", "package": "qs", "summary": "s", "patched": "6.14.1", "vulnerable": "< 6.14.1", "url": "https://example.com/stuck/security/dependabot/5", "manifest": "package-lock.json"}
+      ]},
+      "dependabot_updates": {"status": "ok", "not_possible": [
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "css-what", "run": {"id": 9, "at": "2026-10-29T08:00:00Z", "url": "https://example.com/stuck/actions/runs/9"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/examples/wdio9", "package": "css-what", "run": {"id": 8, "at": "2026-10-29T07:59:00Z", "url": "https://example.com/stuck/actions/runs/8"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "ws", "run": {"id": 7, "at": "2026-10-29T07:58:00Z", "url": "https://example.com/stuck/actions/runs/7"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "minimatch", "run": {"id": 6, "at": "2026-10-29T07:57:00Z", "url": "https://example.com/stuck/actions/runs/6"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "qs", "run": {"id": 5, "at": "2026-10-29T07:56:00Z", "url": "https://example.com/stuck/actions/runs/5"}}
+      ]},
+      "prs": [
+        {"number": 1, "title": "chore(deps): bump qs from 6.14.0 to 6.14.1", "body": "Bumps qs from 6.14.0 to 6.14.1.", "author": {"login": "app/dependabot"}, "isDraft": false, "createdAt": "2026-10-20T12:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [], "headRefName": "dependabot/npm_and_yarn/qs-6.14.1", "headRefOid": "0000000000000000000000000000000000000001", "url": "https://example.com/stuck/pull/1", "comments": []}
+      ]
+    },
+    {
+      "name": "unread",
+      "repo": {"default_branch": "main", "pushed_at": "2026-10-29T00:00:00Z", "allow_auto_merge": true, "delete_branch_on_merge": true, "last_commit_at": "2026-10-29T00:00:00Z", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "html_url": "https://example.com/unread"},
+      "workflows": [],
+      "runs": {},
+      "required_checks": ["ci"],
+      "dependabot_config": true,
+      "local_clone": {"path": "/nowhere", "present": true},
+      "tasks": [],
+      "kogut_issues": [],
+      "alerts": {"status": "ok", "items": [
+        {"number": 1, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/unread/security/dependabot/1", "manifest": "pnpm-lock.yaml"}
+      ]},
+      "prs": []
     }
   ]
 }

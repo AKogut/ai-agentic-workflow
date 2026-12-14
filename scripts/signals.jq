@@ -174,17 +174,26 @@ def fixed_alerts($dir; $updates; $alerts):
          alerts: (map(.number) | sort)})
   | sort_by(-(.severity | severity_rank), .package);
 
-# The packages with a critical or high alert that no open Dependabot PR fixes,
-# so a fix for them has to come from kogut. The input is the Dependabot PRs as
-# dependabot_pr judged them, and an alert is covered only when its number is in
-# one of their fixes[], so one rule decides both this and the cooldown. A PR that
-# only names a package, moves it within the vulnerable range or updates another
-# directory covers nothing, and neither does a group across several
-# directories, which names no directory. An alert without a number is never
-# covered.
-def uncovered_packages($alerts):
+# Whether Dependabot said it cannot make a security update for the alert's
+# package in the alert's directory ($not_possible from collect.sh).
+def not_possible($a; $not_possible):
+  ($a.manifest | manifest_dir) as $dir
+  | $dir != null and any($not_possible[]; .package == $a.package and .directory == $dir);
+
+# The packages with an alert that no open Dependabot PR fixes and kogut takes
+# on: a critical or high one, and a medium one whose security update Dependabot
+# said it cannot make (decided by the owner on 2026-12-14), so a fix for them
+# has to come from kogut. A low alert stays with the owner. The input is the
+# Dependabot PRs as dependabot_pr judged them, and an alert is covered only when
+# its number is in one of their fixes[], so one rule decides both this and the
+# cooldown. A PR that only names a package, moves it within the vulnerable range
+# or updates another directory covers nothing, and neither does a group across
+# several directories, which names no directory. An alert without a number is
+# never covered.
+def uncovered_packages($alerts; $not_possible):
   [.[].fixes[].alerts[] | select(. != null)] as $fixed
-  | [$alerts[] | select(.severity | IN("critical", "high"))
+  | [$alerts[] | select((.severity | IN("critical", "high"))
+        or (.severity == "medium" and not_possible(.; $not_possible)))
       | select(.number | IN($fixed[]) | not) | .package]
   | unique;
 
@@ -634,8 +643,9 @@ def task($owner; $app; $kogut_prs; $auto):
 
 # The tasks of one repository: the issues the owner labelled, plus kogut's own
 # issues that it takes on unasked (agreed with the owner on 2026-10-30): its
-# alerts issue while a critical or high alert is in no open Dependabot PR's
-# fixes[] (uncovered), and an issue it opened for a major, which means a
+# alerts issue while a critical or high alert, or a medium one Dependabot said
+# it cannot update (since 2026-12-14), is in no open Dependabot PR's fixes[]
+# (uncovered), and an issue it opened for a major, which means a
 # migration. Only issues the App filed itself count, so a stranger cannot forge
 # one by copying the marker.
 # The feature requests of one repository, as feature.jq decides. Only an open
@@ -1076,12 +1086,17 @@ def findings:
         | {key: "workflow-disabled:\(.path)", kind: "workflow-disabled", auto: true,
            title: "CI: \(.name) is disabled",
            facts: {workflow: .name, path, state}}),
+      # A package whose worst alert is medium joins only while kogut takes it on:
+      # Dependabot said it cannot update it, and no open PR fixes it.
       ([$r.alerts.packages[] | select(.severity | IN("critical", "high"))] as $serious
-        | if $serious == [] then empty else
+        | [$r.alerts.packages[] | select(.severity == "medium" and (.package | IN($r.alerts.uncovered[])))] as $stuck
+        | if $serious == [] and $stuck == [] then empty else
             {key: "alerts", kind: "alerts", auto: true,
-             title: "Security: critical and high Dependabot alerts",
-             facts: {by_severity: $r.alerts.by_severity, packages: $serious,
-               uncovered: [$serious[] | select(.package | IN($r.alerts.uncovered[])) | .package]}}
+             title: (if $serious != [] then "Security: critical and high Dependabot alerts"
+                     else "Security: medium Dependabot alerts Dependabot cannot update" end),
+             facts: {by_severity: $r.alerts.by_severity, packages: ($serious + $stuck),
+               uncovered: [($serious + $stuck)[] | select(.package | IN($r.alerts.uncovered[])) | .package],
+               not_possible: [$r.alerts.not_possible[] | select(.package | IN([($serious + $stuck)[].package][]))]}}
           end),
       (if $r.hygiene_issues == [] then empty else
          {key: "hygiene", kind: "hygiene", auto: true,
@@ -1263,8 +1278,11 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         workflows_disabled: [.workflows[] | select(.state != "active") | {id, name, path, state,
           action: (if .state == "disabled_inactivity" then
             {name: "enable", reason: "GitHub disabled it after 60 days without activity"} else null end)}],
-        alerts: ((.alerts.items | alert_summary)
-          + {uncovered: ($dependabot | uncovered_packages($r.alerts.items // []))}),
+        alerts: (($r.dependabot_updates.not_possible // []) as $not_possible
+          | (.alerts.items | alert_summary)
+          + {uncovered: ($dependabot | uncovered_packages($r.alerts.items // []; $not_possible)),
+             not_possible: [$not_possible[] | {package, directory}],
+             not_possible_status: ($r.dependabot_updates.status // null)}),
         runtime: $runtime,
         docs: docs_signal($runtime),
         social_preview: social_preview_signal,

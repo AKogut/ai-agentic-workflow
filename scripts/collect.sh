@@ -57,6 +57,42 @@ run_cause() {
   printf '%s\n' "$out"
 }
 
+# The security updates Dependabot said it cannot make, from the runs of its
+# Dependabot Updates workflow as dependabot-run.jq read their titles. A run that
+# names one package is a security update, or a version update of that one
+# package. The newest finished run of each directory and package is its latest
+# word. A red one's cause is read as above, cached per attempt, at most 5 per
+# repository, newest first. Only security-update-not-possible counts, and
+# signals.jq lets kogut take on a medium alert for that package in that
+# directory (decided by the owner on 2026-12-14). Past 5, or when a cause
+# could not be read, the status is "partial", and an open alerts issue stays
+# open. Prints {status, not_possible: [{ecosystem, directory, package, run}]}.
+not_possible() {
+  local repo="$1" runs="$2" status=ok n=0 id attempt ecosystem directory package created url cause items=""
+  while IFS=$'\t' read -r id attempt ecosystem directory package created url; do
+    n=$((n + 1))
+    if [ "$n" -gt 5 ]; then
+      status=partial
+      break
+    fi
+    cause="$(run_cause "$repo" "$id" "$attempt")"
+    [ -s "$causes_cache/$repo-$id-$attempt-$causes_table.json" ] || status=partial
+    jq -e '.signature == "security-update-not-possible"' <<<"$cause" >/dev/null || continue
+    items="$items$(jq -cn --arg ecosystem "$ecosystem" --arg directory "$directory" --arg package "$package" \
+      --argjson id "$id" --arg at "$created" --arg url "$url" \
+      '{$ecosystem, $directory, $package, run: {$id, $at, $url}}')
+"
+  done < <(jq -r '[.[][] | select(.status == "completed" and (.conclusion | IN("success", "failure"))
+        and .update != null and (.update.packages | length) == 1)]
+      | reduce .[] as $r ({}; ("\($r.update.directory)\t\($r.update.packages[0])") as $k
+          | if has($k) then . else .[$k] = $r end)
+      | [.[] | select(.conclusion == "failure")] | sort_by(.created_at) | reverse | .[]
+      | [.id, (.run_attempt // 1), .update.ecosystem, .update.directory, .update.packages[0], .created_at, .url]
+      | @tsv' "$runs")
+  jq -n --arg status "$status" --arg items "$items" \
+    '{status: $status, not_possible: [$items | split("\n")[] | select(. != "") | fromjson]}'
+}
+
 # What one of kogut's PRs newly locks, which the cooldown on kogut's PRs in
 # signals.jq reads: each lockfile the PR changes, read at its head and at the tip
 # of its base, and releases.sh's answer on the releases only the head locks. A
@@ -424,12 +460,22 @@ collect_repo() {
   # requested. A path outside the usual characters is not requested either, and
   # stays unread.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable scheduled cancels pages latest cause workflow_file read_status
+  local path text dispatchable scheduled cancels pages latest cause workflow_file read_status title
+  echo '{"status": "ok", "not_possible": []}' >"$dir/not-possible.json"
   while read -r id path; do
+    # A Dependabot Updates run's title names the update; dependabot-run.jq keeps
+    # only what it names and drops the title. No other run's title is read, the
+    # Dependency Graph's (dynamic/dependabot/update-graph) included.
+    title=""
+    [ "$path" != dynamic/dependabot/dependabot-updates ] || title=", title: .display_title"
     gh api "repos/$full/actions/workflows/$id/runs?branch=$branch&per_page=$window&exclude_pull_requests=true" \
       --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, run_attempt, head_sha,
-              triggered_by: .triggering_actor.login, url: .html_url}]}" \
+              triggered_by: .triggering_actor.login, url: .html_url$title}]}" \
       </dev/null >"$dir/runs/$id.json"
+    if [ -n "$title" ]; then
+      jq -f "$KOGUT_ROOT/scripts/dependabot-run.jq" "$dir/runs/$id.json" >"$dir/runs/$id.tmp"
+      mv "$dir/runs/$id.tmp" "$dir/runs/$id.json"
+    fi
     workflow_file=ok text=""
     case "$path" in
       dynamic/*) workflow_file=missing ;;
@@ -465,7 +511,10 @@ collect_repo() {
       | "\(.id) \(.run_attempt // 1)"' "$dir/runs/$id.json")"
     cause=null
     case "$path" in
-      dynamic/dependabot/*) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
+      dynamic/dependabot/*)
+        if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi
+        [ -z "$title" ] || not_possible "$repo" "$dir/runs/$id.json" >"$dir/not-possible.json"
+        ;;
       dynamic/*) ;;
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
     esac
@@ -713,6 +762,7 @@ collect_repo() {
     --slurpfile runs "$dir/runs.json" \
     --slurpfile required "$dir/required.json" \
     --slurpfile alerts "$dir/alerts.json" \
+    --slurpfile not_possible "$dir/not-possible.json" \
     --slurpfile branches "$dir/branches.json" \
     --slurpfile secrets "$dir/secrets.json" \
     --slurpfile tasks "$dir/tasks.json" \
@@ -741,6 +791,7 @@ collect_repo() {
       required_checks: $required[0],
       required_checks_unread: $required_unread,
       alerts: $alerts[0],
+      dependabot_updates: $not_possible[0],
       branches: $branches[0],
       secrets: $secrets[0],
       tasks: $tasks[0],
