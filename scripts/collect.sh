@@ -58,37 +58,49 @@ run_cause() {
 }
 
 # The security updates Dependabot said it cannot make, from the runs of its
-# Dependabot Updates workflow as dependabot-run.jq read their titles. A run that
-# names one package is a security update, or a version update of that one
-# package. The newest finished run of each directory and package is its latest
-# word. A red one's cause is read as above, cached per attempt, at most 5 per
-# repository, newest first. Only security-update-not-possible counts, and
-# signals.jq lets kogut take on a medium alert for that package in that
-# directory (decided by the owner on 2026-12-14). Past 5, or when a cause
-# could not be read, the status is "partial", and an open alerts issue stays
-# open. Prints {status, not_possible: [{ecosystem, directory, package, run}]}.
+# Dependabot Updates workflow as dependabot-run.jq read their titles. A run
+# names one package, or several for a group's update (ephemeral-k8s-test-envs
+# groups its security updates). The newest finished run that names a directory
+# and package is Dependabot's latest word on it. A red one's cause is read as
+# above, cached per attempt, at most 5 runs per repository, newest first. Only
+# security-update-not-possible counts, for the packages its table of errors
+# names among those of the run's title; a run that names one package and a
+# table that names none still counts for that one. signals.jq lets kogut take on
+# a medium alert for that package in that directory (decided by the owner on
+# 2026-12-14), and proposes dismissing a low one. Past 5 runs, when a cause
+# could not be read, or when the table names none of the title's packages, the
+# status is "partial", and an open alerts issue stays open. Prints {status,
+# not_possible: [{ecosystem, directory, package, run}]}. The table's names stay
+# out of it: every name it prints comes from the run's title.
 not_possible() {
-  local repo="$1" runs="$2" status=ok n=0 id attempt ecosystem directory package created url cause items=""
-  while IFS=$'\t' read -r id attempt ecosystem directory package created url; do
+  local repo="$1" runs="$2" status=ok n=0 line id attempt cause found items=""
+  while read -r line; do
     n=$((n + 1))
     if [ "$n" -gt 5 ]; then
       status=partial
       break
     fi
+    id="$(jq -r .id <<<"$line")" attempt="$(jq -r .attempt <<<"$line")"
     cause="$(run_cause "$repo" "$id" "$attempt")"
     [ -s "$causes_cache/$repo-$id-$attempt-$causes_table.json" ] || status=partial
-    jq -e '.signature == "security-update-not-possible"' <<<"$cause" >/dev/null || continue
-    items="$items$(jq -cn --arg ecosystem "$ecosystem" --arg directory "$directory" --arg package "$package" \
-      --argjson id "$id" --arg at "$created" --arg url "$url" \
-      '{$ecosystem, $directory, $package, run: {$id, $at, $url}}')
+    found="$(jq -cn --argjson cause "$cause" --argjson line "$line" '
+      if ($cause | type) != "object" or $cause.signature != "security-update-not-possible" then {partial: false, items: []}
+      else ([($cause.packages // [])[] | select(IN($line.named[]))]
+            | if . == [] and ($cause.packages // []) == [] and ($line.named | length) == 1 then $line.named else . end) as $hit
+        | {partial: ($hit == []), items: [$line.pairs[] | select(.package | IN($hit[]))]}
+      end')"
+    [ "$(jq -r .partial <<<"$found")" = false ] || status=partial
+    items="$items$(jq -c '.items[]' <<<"$found")
 "
-  done < <(jq -r '[.[][] | select(.status == "completed" and (.conclusion | IN("success", "failure"))
-        and .update != null and (.update.packages | length) == 1)]
-      | reduce .[] as $r ({}; ("\($r.update.directory)\t\($r.update.packages[0])") as $k
-          | if has($k) then . else .[$k] = $r end)
-      | [.[] | select(.conclusion == "failure")] | sort_by(.created_at) | reverse | .[]
-      | [.id, (.run_attempt // 1), .update.ecosystem, .update.directory, .update.packages[0], .created_at, .url]
-      | @tsv' "$runs")
+  done < <(jq -c '[.[][] | select(.status == "completed" and (.conclusion | IN("success", "failure")) and .update != null)]
+      | reduce (.[] | . as $r | .update.packages | unique | .[] | {key: "\($r.update.directory)\t\(.)", package: ., run: $r}) as $p
+          ({}; if has($p.key) then . else .[$p.key] = $p end)
+      | [.[] | select(.run.conclusion == "failure")] | group_by(.run.id)
+      | map(.[0].run as $r | {id: $r.id, attempt: ($r.run_attempt // 1), at: $r.created_at,
+          named: ($r.update.packages | unique),
+          pairs: [.[] | {ecosystem: $r.update.ecosystem, directory: $r.update.directory, package,
+            run: {id: $r.id, at: $r.created_at, url: $r.url}}] | sort_by(.directory, .package)})
+      | sort_by(.at) | reverse | .[]' "$runs")
   jq -n --arg status "$status" --arg items "$items" \
     '{status: $status, not_possible: [$items | split("\n")[] | select(. != "") | fromjson]}'
 }
@@ -518,6 +530,9 @@ collect_repo() {
       dynamic/*) ;;
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
     esac
+    # Only the kind and the signature reach the snapshot: the names in
+    # Dependabot's table served not_possible above and go no further.
+    cause="$(jq -c 'if type == "object" then {kind, signature} else . end' <<<"$cause")"
     jq -cn --arg id "$id" --arg file "$workflow_file" --argjson dispatchable "$dispatchable" \
       --argjson scheduled "$scheduled" --argjson cancels "$cancels" --argjson pages "$pages" --argjson cause "$cause" \
       '{($id): {file: $file, dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, pages: $pages,

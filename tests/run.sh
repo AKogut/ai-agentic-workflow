@@ -723,7 +723,7 @@ check "a package carries its worst alert, its count and every fixed version" \
 check "an alert without a fix leaves the fixed versions empty" \
   'repo("alpha") | .alerts.packages[2].patched == []'
 check "a repository without alerts has an empty summary" \
-  'repo("beta") | .alerts == {total: 0, by_severity: {}, packages: [], uncovered: [], not_possible: [], not_possible_status: null}'
+  'repo("beta") | .alerts == {total: 0, by_severity: {}, packages: [], uncovered: [], dismissable: [], not_possible: [], not_possible_status: null}'
 
 echo
 echo "findings tracked as issues"
@@ -1431,8 +1431,17 @@ cant_update='| security_update_not_possible | {                |\n|             
 other_error='| dependency_file_not_resolvable | {              |\n'
 dep_job() { jq -cn --arg log "$1" '{jobs: [{errors: ["Dependabot encountered an error performing the update"], log: $log}]}'; }
 check "a security update Dependabot cannot make is read from its table of errors" \
-  '. == {kind: "dependabot", signature: "security-update-not-possible"}' \
+  '. == {kind: "dependabot", signature: "security-update-not-possible", packages: ["glob"]}' \
   "$(cause_of "$(dep_job "$(dependabot_log "'1'" "$cant_update")")")"
+# A group's update: two rows of the table, a name npm would not publish, and a
+# dependency-name line that comes before the table and so is not the table's.
+group_cant='| security_update_not_possible | {                |\n|                              |   "dependency-name": "css-what", |\n| security_update_not_possible | {                |\n|                              |   "dependency-name": "@scope/nth-check" |\n|                              |   "dependency-name": "bad $(name)" |\n'
+check "a group's table gives the plain names in its rows, each once, and no name from outside the table" \
+  '. == {kind: "dependabot", signature: "security-update-not-possible", packages: ["@scope/nth-check", "css-what"]}' \
+  "$(cause_of "$(dep_job "$(printf '%b' 'x\n|  |   "dependency-name": "before" |\nupdater | done\n')$(dependabot_log "'2'" "$group_cant$cant_update" | sed 's/"glob"/"css-what"/')")")"
+check "a table without a dependency-name row gives no packages" \
+  '. == {kind: "dependabot", signature: "security-update-not-possible", packages: []}' \
+  "$(cause_of "$(dep_job "$(dependabot_log "'1'" '| security_update_not_possible | {} |\n')")")"
 check "another error in that table, or the same words outside it, keeps the run unknown" \
   '. == [{kind: "unknown", signature: null}, {kind: "unknown", signature: null}]' \
   "$(jq -cs . <<<"$(cause_of "$(dep_job "$(dependabot_log "'2'" "$cant_update$other_error")")") $(cause_of "$(dep_job "$(printf '%b' "$cant_update")")")")"
@@ -2284,24 +2293,34 @@ check "a critical alert a PR fixes is covered, and the finding lists the rest wo
   'repo("ranges") | .alerts.uncovered == ["brace-expansion", "ms", "qs"]
    and (.findings[] | select(.key == "alerts") | .facts.uncovered) == ["brace-expansion", "ms", "qs"]' "$uncovered"
 # On stuck, Dependabot said it cannot update css-what in both its directories,
-# ws only in another directory, minimatch only at low, and qs, which a PR fixes.
+# ws in the root while its medium alert is in app/, minimatch and nanoid only at
+# low, and qs, which a PR fixes, as one fixes nanoid. Of the low alerts, css-what
+# shares its manifest with a medium one, and lodash has no word from Dependabot.
 check "a medium alert Dependabot cannot update in its directory is uncovered, and no other medium or low one" \
   'repo("stuck") | .alerts.uncovered == ["css-what"]
-   and .alerts.not_possible_status == "ok" and (.alerts.not_possible | length) == 5' "$uncovered"
+   and .alerts.not_possible_status == "ok" and (.alerts.not_possible | length) == 6' "$uncovered"
 check "only medium alerts kogut takes on make the finding, under a title that says so" \
   'repo("stuck") | [.findings[] | select(.key == "alerts")] == [{key: "alerts", kind: "alerts", auto: true,
      title: "Security: medium Dependabot alerts Dependabot cannot update",
-     facts: {by_severity: {medium: 4, low: 1},
-       packages: [{package: "css-what", severity: "medium", count: 2, patched: ["8.1.0"], url: "https://example.com/stuck/security/dependabot/2"}],
+     facts: {by_severity: {medium: 4, low: 5},
+       packages: [{package: "css-what", severity: "medium", count: 3, patched: ["8.1.0"], url: "https://example.com/stuck/security/dependabot/2"}],
        uncovered: ["css-what"],
        not_possible: [{package: "css-what", directory: "/"}, {package: "css-what", directory: "/examples/wdio9"}]},
      slug: "alerts"}]' "$uncovered"
+check "a low alert Dependabot cannot update, alone in its manifest and in no PR, may be proposed for dismissal" \
+  'repo("stuck") | .alerts.dismissable == [
+     {package: "minimatch", manifest: "package-lock.json", count: 1, alerts: [4], url: "https://example.com/stuck/security/dependabot/4"},
+     {package: "ws", manifest: "package-lock.json", count: 1, alerts: [6], url: "https://example.com/stuck/security/dependabot/6"}]' "$uncovered"
+check "and such an alert alone opens no finding and no task" \
+  '.repos[0] | (.alerts.dismissable | length) == 1 and .findings == [] and .tasks == []' \
+  "$(jq '.repos = [.repos[] | select(.name == "stuck") | .alerts.items |= map(select(.number == 4)) | .kogut_issues = []]' \
+       tests/fixtures/uncovered.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -c -f scripts/signals.jq)"
 check "kogut takes on its alerts issue for a medium alert Dependabot cannot update" \
   'task("stuck"; 60) | .auto and .needs == "start" and .finding' "$uncovered"
 check "without Dependabot's word, as in a snapshot from before it was read, a medium alert stays with the owner" \
   'repo("unread") | .alerts.uncovered == [] and .findings == [] and .alerts.not_possible_status == null' "$uncovered"
 check "the issue names the directories Dependabot cannot update" \
-  '.[0] | .action == "open" and (.body | contains("- **css-what**: medium, 2 alerts, fixed in 8.1.0")
+  '.[0] | .action == "open" and (.body | contains("- **css-what**: medium, 3 alerts, fixed in 8.1.0")
      and contains("\n- Dependabot cannot update **css-what** in `/`, `/examples/wdio9`"))' \
   "$(jq -c -n -L scripts --argjson d "$(jq -c '.repos[] | select(.name == "stuck")' <<<"$uncovered")" \
     'include "issues"; plan($d; []; {}; "2026-10-30"; "https://example.com/kogut")')"
@@ -3105,6 +3124,35 @@ check "GitHub's own dynamic workflows have no file, and none is requested" \
   "$(nc_collect '.responses.workflows.workflows[0].path = "dynamic/dependabot/dependabot-updates"')"
 # A Dependabot PR behind main, and its head commit and comments as the GraphQL
 # read returns them, or not.
+# Dependabot Updates runs with their titles, newest first, and the causes their
+# logs gave, laid in the cache collect.sh reads them from. 105 is a group whose
+# table names two of its three packages and one it did not name, 104 a single
+# update whose table named none, 103 a group whose table names none of its own,
+# and 101 an error of another kind.
+nc_np_run() { printf '{id: %s, status: "completed", conclusion: "%s", created_at: "2026-11-11T10:0%s:00Z", run_attempt: 1, html_url: "https://github.com/example/flakemetry/actions/runs/%s", display_title: "%s"}' "$1" "$2" "${1#10}" "$1" "$3"; }
+nc_np='.responses.workflows = {workflows: [{id: 7, name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active"}]}
+  | .responses.runs = {workflow_runs: ['"$(nc_np_run 105 failure 'npm_and_yarn in / for css-what, nth-check, semver - Update #5'),
+    $(nc_np_run 104 failure 'npm_and_yarn in /app for ws - Update #4'), $(nc_np_run 103 failure 'npm_and_yarn in /docs for qs, glob - Update #3'),
+    $(nc_np_run 102 success 'npm_and_yarn in / for semver - Update #2'), $(nc_np_run 101 failure 'npm_and_yarn in /app for minimist - Update #1'),
+    $(nc_np_run 100 success 'npm_and_yarn in / for css-what - Update #0')"']}'
+nc_np_table="$(cat "$ra_dir/copy/scripts/causes.jq" "$ra_dir/copy/scripts/run-cause.sh" | cksum | awk '{ print $1 }')"
+mkdir -p "$ra_dir/copy/.kogut/causes"
+nc_np_cause() { echo "$2" >"$ra_dir/copy/.kogut/causes/flakemetry-$1-1-$nc_np_table.json"; }
+nc_np_cause 105 '{"kind": "dependabot", "signature": "security-update-not-possible", "packages": ["css-what", "nth-check", "outsider"]}'
+nc_np_cause 104 '{"kind": "dependabot", "signature": "security-update-not-possible"}'
+nc_np_cause 103 '{"kind": "dependabot", "signature": "security-update-not-possible", "packages": ["other"]}'
+nc_np_cause 101 '{"kind": "unknown", "signature": null}'
+nc_np_states="$({ nc_collect "$nc_np"; nc_collect "$nc_np"' | .responses.runs.workflow_runs |= map(select(.id != 103))'; } | jq -cs 'map(.state)')"
+check "collect.sh takes from a group's table only the packages its title names, and from a single update's the one it names" \
+  '.[1].repos[0].dependabot_updates == {status: "ok", not_possible: [
+     {ecosystem: "npm_and_yarn", directory: "/", package: "css-what", run: {id: 105, at: "2026-11-11T10:05:00Z", url: "https://github.com/example/flakemetry/actions/runs/105"}},
+     {ecosystem: "npm_and_yarn", directory: "/", package: "nth-check", run: {id: 105, at: "2026-11-11T10:05:00Z", url: "https://github.com/example/flakemetry/actions/runs/105"}},
+     {ecosystem: "npm_and_yarn", directory: "/app", package: "ws", run: {id: 104, at: "2026-11-11T10:04:00Z", url: "https://github.com/example/flakemetry/actions/runs/104"}}]}' "$nc_np_states"
+check "a group whose table names none of its packages leaves the reading partial" \
+  '.[0].repos[0].dependabot_updates | .status == "partial" and ([.not_possible[].package] == ["css-what", "nth-check", "ws"])' "$nc_np_states"
+check "and no name from a table reaches the snapshot, nor the packages in the workflow's cause" \
+  'all(.[]; (tostring | contains("outsider") | not)
+     and .repos[0].workflows[0].cause == {kind: "dependabot", signature: "security-update-not-possible"})' "$nc_np_states"
 nc_dep='.responses.prs = [{number: 5, title: "chore(deps-dev): bump vitest from 5.1.1 to 5.1.2", body: "",
     author: {login: "app/dependabot"}, isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE",
     mergeStateStatus: "BEHIND", statusCheckRollup: [], headRefName: "dependabot/npm_and_yarn/vitest-5.1.2",
