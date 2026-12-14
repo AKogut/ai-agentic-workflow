@@ -4001,5 +4001,40 @@ check "a file that is not a lockfile is refused" \
   "$(lock_lines package.json "1" '{}')"
 
 echo
+echo "package manager configuration in a lockfile fix"
+# A copy of the scripts outside any git repository is its own KOGUT_HOME, so the
+# fixes live under it. Only refusals are run: past the check, npm would run.
+fl_dir="$(mktemp -d)"
+cp -R scripts kogut.config.json "$fl_dir/"
+fl_start() { # a fix worktree with one commit
+  local w="$fl_dir/.kogut/fixes/restful-booker-api-testing/$1"
+  mkdir -p "$w"
+  git -C "$w" init -q
+  echo '{}' >"$w/package.json"
+  echo 'nodeLinker: node-modules' >"$w/.yarnrc.yml"
+  git -C "$w" add package.json .yarnrc.yml
+  git -C "$w" -c user.name=t -c user.email=t@example.com commit -q -m base
+}
+fl_run() { # a fix's slug; the status and output of fix-lockfile.sh, as JSON
+  local out status=0
+  out="$("$fl_dir/scripts/fix-lockfile.sh" restful-booker-api-testing "$1" 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
+}
+# An untracked .npmrc listed first, with more than a pipe buffer of names after
+# it: grep -q at the end of a pipe could stop reading there and lose the match.
+fl_start npmrc
+fl_many="$fl_dir/.kogut/fixes/restful-booker-api-testing/npmrc/many"
+mkdir -p "$fl_many"
+for i in $(seq 1 2500); do : >"$fl_many/an-untracked-file-with-a-long-enough-name-$i.txt"; done
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/npmrc/.npmrc"
+check "an untracked .npmrc is refused, however many files come after it" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run npmrc)"
+fl_start yarnrc
+echo 'nodeLinker: pnp' >"$fl_dir/.kogut/fixes/restful-booker-api-testing/yarnrc/.yarnrc.yml"
+check "a changed .yarnrc.yml is refused" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run yarnrc)"
+rm -rf "$fl_dir"
+
+echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
