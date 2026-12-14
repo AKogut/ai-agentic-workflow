@@ -9,8 +9,9 @@
 # or outside engines, it makes the report yellow, and so does a secret old
 # enough that it may have expired, a Node version the docs state that the pin
 # disagrees with, a social preview older than its page, merged work left
-# unreleased past policy.release_warn_days, or a release PR the owner opened
-# and has not merged. A part that could not be read is said and changes
+# unreleased past policy.release_warn_days, a release PR the owner opened
+# and has not merged, or a low alert Dependabot cannot update, which waits for
+# the owner to dismiss or keep it. A part that could not be read is said and changes
 # nothing. That includes a kogut PR whose commits, reviews and comments could
 # not be read: it is neither kogut's work nor the owner's until a read
 # succeeds. A hold, what auto-merge did today and a kogut PR waiting for the
@@ -28,6 +29,14 @@ def list($label; $items):
 def plural($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
 
 def cooldown_only: .blockers != [] and all(.blockers[]; startswith("younger than"));
+
+# A low alert Dependabot cannot update, from alerts.dismissable: its package in
+# its manifest, each named only when it is made of plain characters.
+def dismissable_alert:
+  "[\(.count) low alert\(if .count == 1 then "" else "s" end) for "
+  + (if (.package | type) == "string" and (.package | test("^[A-Za-z0-9._@/~-]+$")) then "`\(.package)`" else "a package" end)
+  + "](\(.url))"
+  + (if (.manifest | type) == "string" and (.manifest | test("^[A-Za-z0-9._@/-]+$")) then " in `\(.manifest)`" else "" end);
 
 # Where to see what merged since the latest release: a compare view when the
 # tag is a plain name, else the release's page.
@@ -84,6 +93,7 @@ def report($root):
     | ($auto | map(select(.outcome == "merged"))) as $auto_merged
     | ($auto | map(select(.outcome != "merged"))) as $auto_refused
     | (.alerts.by_severity // {}) as $s
+    | (.alerts.dismissable // []) as $dismissable
     | (.runtime // {}) as $rt
     | [(.secrets.items // [])[] | select(.stale)] as $old_secrets
     | ([(if $rt.phase == "eol" then "past its end of life"
@@ -110,6 +120,7 @@ def report($root):
         line("Startup failures"; if (.ci_startup.status // "ok") == "unavailable" then "could not be read." else "" end),
         line("Turned off by GitHub"; $disabled | map(.name) | join(", ")),
         line("Alerts"; if $alerts == "" then "" else "[\($alerts)](\(.url)/security/dependabot)" end),
+        list("Low alerts Dependabot cannot update, to dismiss or keep"; $dismissable | map(dismissable_alert)),
         line("Hygiene"; .hygiene_issues | join("; ")),
         line("Node"; if $node == "" then "" else "`\($rt.pin)` in `\($rt.file)`, \($node)."
           + (if $rt.active_lts then " Active LTS: \($rt.active_lts)." else "" end) end),
@@ -137,7 +148,7 @@ def report($root):
         name,
         status: (
           if $red != [] or $cannot_start != [] or (($s.critical // 0) + ($s.high // 0)) > 0 then "red"
-          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets + $stale_docs + $release_prs) != []
+          elif ($ready + $stuck + $for_owner + $for_kogut + $tasks + $answered + $plans + $to_build + $stale + $disabled + $old_secrets + $stale_docs + $release_prs + $dismissable) != []
             or .hygiene_issues != [] or $rt.flagged == true or $stale_preview or $unreleased then "yellow"
           else "green" end),
         text: ([if $auto_merged == [] then "*Daily digest: read-only, nothing was changed.*"

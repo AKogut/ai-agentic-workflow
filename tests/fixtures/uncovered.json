@@ -80,15 +80,17 @@
         {"number": 60, "title": "Security: medium Dependabot alerts Dependabot cannot update", "author": {"login": "app/kogut-agent"}, "url": "https://example.com/stuck/issues/60", "body": "Diagnosis.\n\n<!-- kogut-facts -->\nfacts\n<!-- kogut-finding: alerts -->", "comments": []}
       ],
       "alerts": {"status": "ok", "items": [
-        {"number": 1, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/1", "manifest": "pnpm-lock.yaml"},
-        {"number": 2, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/2", "manifest": "examples/wdio9/package-lock.json"},
-        {"number": 3, "severity": "medium", "package": "ws", "summary": "s", "patched": "8.17.1", "vulnerable": "< 8.17.1", "url": "https://example.com/stuck/security/dependabot/3", "manifest": "app/package-lock.json"},
-        {"number": 4, "severity": "low", "package": "minimatch", "summary": "s", "patched": "10.2.6", "vulnerable": "< 10.2.6", "url": "https://example.com/stuck/security/dependabot/4", "manifest": "package-lock.json"},
-        {"number": 5, "severity": "medium", "package": "qs", "summary": "s", "patched": "6.14.1", "vulnerable": "< 6.14.1", "url": "https://example.com/stuck/security/dependabot/5", "manifest": "package-lock.json"},
-        {"number": 6, "severity": "low", "package": "ws", "summary": "s", "patched": "8.17.1", "vulnerable": "< 8.17.1", "url": "https://example.com/stuck/security/dependabot/6", "manifest": "package-lock.json"},
-        {"number": 7, "severity": "low", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": "< 8.1.0", "url": "https://example.com/stuck/security/dependabot/7", "manifest": "examples/wdio9/package-lock.json"},
-        {"number": 8, "severity": "low", "package": "nanoid", "summary": "s", "patched": "3.3.8", "vulnerable": "< 3.3.8", "url": "https://example.com/stuck/security/dependabot/8", "manifest": "package-lock.json"},
-        {"number": 9, "severity": "low", "package": "lodash", "summary": "s", "patched": "4.17.21", "vulnerable": "< 4.17.21", "url": "https://example.com/stuck/security/dependabot/9", "manifest": "app/package-lock.json"}
+        {"number": 1, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/1", "manifest": "pnpm-lock.yaml", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 2, "severity": "medium", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": ">= 2.0.0, < 8.1.0", "url": "https://example.com/stuck/security/dependabot/2", "manifest": "examples/wdio9/package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 3, "severity": "medium", "package": "ws", "summary": "s", "patched": "8.17.1", "vulnerable": "< 8.17.1", "url": "https://example.com/stuck/security/dependabot/3", "manifest": "app/package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 4, "severity": "low", "package": "minimatch", "summary": "s", "patched": "10.2.6", "vulnerable": "< 10.2.6", "url": "https://example.com/stuck/security/dependabot/4", "manifest": "package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 5, "severity": "medium", "package": "qs", "summary": "s", "patched": "6.14.1", "vulnerable": "< 6.14.1", "url": "https://example.com/stuck/security/dependabot/5", "manifest": "package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 6, "severity": "low", "package": "ws", "summary": "s", "patched": "8.17.1", "vulnerable": "< 8.17.1", "url": "https://example.com/stuck/security/dependabot/6", "manifest": "package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 7, "severity": "low", "package": "css-what", "summary": "s", "patched": "8.1.0", "vulnerable": "< 8.1.0", "url": "https://example.com/stuck/security/dependabot/7", "manifest": "examples/wdio9/package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 8, "severity": "low", "package": "nanoid", "summary": "s", "patched": "3.3.8", "vulnerable": "< 3.3.8", "url": "https://example.com/stuck/security/dependabot/8", "manifest": "package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 9, "severity": "low", "package": "lodash", "summary": "s", "patched": "4.17.21", "vulnerable": "< 4.17.21", "url": "https://example.com/stuck/security/dependabot/9", "manifest": "app/package-lock.json", "created_at": "2026-10-28T00:00:00Z"},
+        {"number": 10, "severity": "medium", "package": "glob", "summary": "s", "patched": "10.5.0", "vulnerable": "< 10.5.0", "url": "https://example.com/stuck/security/dependabot/10", "manifest": "package-lock.json", "created_at": "2026-10-29T09:00:00Z"},
+        {"number": 11, "severity": "low", "package": "yaml", "summary": "s", "patched": "2.8.3", "vulnerable": "< 2.8.3", "url": "https://example.com/stuck/security/dependabot/11", "manifest": "package-lock.json", "created_at": "2026-10-29T09:00:00Z"}
       ]},
       "dependabot_updates": {"status": "ok", "not_possible": [
         {"ecosystem": "npm_and_yarn", "directory": "/", "package": "css-what", "run": {"id": 9, "at": "2026-10-29T08:00:00Z", "url": "https://example.com/stuck/actions/runs/9"}},
@@ -96,7 +98,10 @@
         {"ecosystem": "npm_and_yarn", "directory": "/", "package": "ws", "run": {"id": 7, "at": "2026-10-29T07:58:00Z", "url": "https://example.com/stuck/actions/runs/7"}},
         {"ecosystem": "npm_and_yarn", "directory": "/", "package": "minimatch", "run": {"id": 6, "at": "2026-10-29T07:57:00Z", "url": "https://example.com/stuck/actions/runs/6"}},
         {"ecosystem": "npm_and_yarn", "directory": "/", "package": "qs", "run": {"id": 5, "at": "2026-10-29T07:56:00Z", "url": "https://example.com/stuck/actions/runs/5"}},
-        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "nanoid", "run": {"id": 4, "at": "2026-10-29T07:55:00Z", "url": "https://example.com/stuck/actions/runs/4"}}
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "nanoid", "run": {"id": 4, "at": "2026-10-29T07:55:00Z", "url": "https://example.com/stuck/actions/runs/4"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "glob", "run": {"id": 3, "at": "2026-10-29T07:54:00Z", "url": "https://example.com/stuck/actions/runs/3"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "yaml", "run": {"id": 2, "at": "2026-10-29T07:53:00Z", "url": "https://example.com/stuck/actions/runs/2"}},
+        {"ecosystem": "npm_and_yarn", "directory": "/", "package": "lodash-old", "run": {"id": 1, "at": "2026-10-29T07:52:00Z", "url": "https://example.com/stuck/actions/runs/1"}}
       ]},
       "prs": [
         {"number": 1, "title": "chore(deps): bump qs from 6.14.0 to 6.14.1", "body": "Bumps qs from 6.14.0 to 6.14.1.", "author": {"login": "app/dependabot"}, "isDraft": false, "createdAt": "2026-10-20T12:00:00Z", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [], "headRefName": "dependabot/npm_and_yarn/qs-6.14.1", "headRefOid": "0000000000000000000000000000000000000001", "url": "https://example.com/stuck/pull/1", "comments": []},

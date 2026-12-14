@@ -614,7 +614,7 @@ collect_repo() {
             summary: .security_advisory.summary,
             patched: .security_vulnerability.first_patched_version.identifier,
             vulnerable: .security_vulnerability.vulnerable_version_range, url: .html_url,
-            manifest: .dependency.manifest_path}' \
+            manifest: .dependency.manifest_path, created_at}' \
     2>"$dir/alerts.err")"; then
     jq -s '{status: "ok", items: .}' <<<"$alerts" >"$dir/alerts.json"
   elif grep -q 'disabled' "$dir/alerts.err"; then
