@@ -197,6 +197,23 @@ def uncovered_packages($alerts; $not_possible):
       | select(.number | IN($fixed[]) | not) | .package]
   | unique;
 
+# The low alerts kogut may propose to dismiss: each package in each manifest
+# whose open alerts are all low, that Dependabot said it cannot update in that
+# directory, and that no open Dependabot PR fixes. dismiss-alert.sh dismisses a
+# package's alerts in a manifest together, so a manifest that also has a worse
+# alert for it is left out: that one is kogut's to fix, or the owner's. Like
+# uncovered_packages, the input is the Dependabot PRs as dependabot_pr judged
+# them. A dismissal is the owner's word: a sweep only proposes it.
+def dismissable_alerts($alerts; $not_possible):
+  [.[].fixes[].alerts[] | select(. != null)] as $fixed
+  | [$alerts[] | select(.manifest != null)]
+  | group_by([.package, .manifest])
+  | map(select(all(.[]; .severity == "low") and not_possible(.[0]; $not_possible)
+        and all(.[]; .number | IN($fixed[]) | not))
+      | {package: .[0].package, manifest: .[0].manifest, count: length,
+         alerts: (map(.number) | sort), url: (min_by(.number) | .url)})
+  | sort_by(.package, .manifest);
+
 # The metadata Dependabot writes at the end of its commit message:
 #   ---
 #   updated-dependencies:
@@ -1281,6 +1298,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         alerts: (($r.dependabot_updates.not_possible // []) as $not_possible
           | (.alerts.items | alert_summary)
           + {uncovered: ($dependabot | uncovered_packages($r.alerts.items // []; $not_possible)),
+             dismissable: ($dependabot | dismissable_alerts($r.alerts.items // []; $not_possible)),
              not_possible: [$not_possible[] | {package, directory}],
              not_possible_status: ($r.dependabot_updates.status // null)}),
         runtime: $runtime,

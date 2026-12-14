@@ -4,6 +4,9 @@
 # job's failure annotations and ##[error] lines, and log is the end of its log,
 # or null when it was not read. Output: {kind, signature}, the signature's name
 # and never the text, because a log is untrusted and must not reach a report.
+# security-update-not-possible adds packages, the plain names in Dependabot's
+# table (table_packages), which collect.sh only matches against the run's title
+# and keeps out of the cause it records.
 #
 #   credentials  GitHub refused a token: a retry cannot fix it
 #   infra        the runner or the toolchain failed: a retry can clear it, or a
@@ -81,12 +84,29 @@ def signatures: [
    pattern: "Dependabot encountered '[0-9]+' error\\(s\\) during execution(?![\\s\\S]*\\n\\| (?!security_update_not_possible |Type )[a-z_]+ +\\|)[\\s\\S]*?\\n\\| security_update_not_possible +\\|"}
 ];
 
+# The packages Dependabot's table of errors names, from its "dependency-name"
+# rows after the last "Dependabot encountered" line. Only a name in the
+# characters npm, RubyGems or an action allows is kept, so nothing else from
+# the log comes out, and collect.sh keeps a name only when the run's own title
+# named it too. A group's security update names several packages in its title,
+# and this says which of them Dependabot could not update.
+def table_packages:
+  (.log // "") as $log
+  | ($log | [match("Dependabot encountered '[0-9]+' error\\(s\\) during execution"; "g")] | last) as $m
+  | if $m == null then []
+    else [$log[$m.offset:] | scan("\\n\\|[^\\n]*?\"dependency-name\": \"([^\"\\n]{1,214})\"") | .[0]
+        | select(test("^[A-Za-z0-9._@/~-]+$"))] | unique
+    end;
+
 def job_cause:
   . as $job
   | ([signatures[] | . as $s
       | select(if $s.in == "errors" then any($job.errors[]?; test($s.pattern))
                else ($job.log // "" | test($s.pattern)) end)][0]) as $hit
-  | if $hit then {kind: $hit.kind, signature: $hit.name} else {kind: "unknown", signature: null} end;
+  | if $hit == null then {kind: "unknown", signature: null}
+    elif $hit.name == "security-update-not-possible" then
+      {kind: $hit.kind, signature: $hit.name, packages: ($job | table_packages)}
+    else {kind: $hit.kind, signature: $hit.name} end;
 
 # A run is only as explained as its least explained job, so one job with a real
 # failure next to one that lost its emulator is unknown, and no retry leans on

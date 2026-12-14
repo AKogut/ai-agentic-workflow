@@ -390,7 +390,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Workflow runs:** a retry, a run at the current head, a workflow turned back on, or a run on a PR's branch, by `kogut-agent[bot]`
 - [x] **Daily digest:** each repository's state in its channel every morning, without the model
 - [x] **Node runtime:** each repository's Node pin checked against Node's release schedule and its own `engines`
-- [x] **Alert dismissals:** one package's alerts dismissed with a recorded reason, only when I ask, and never a critical one
+- [x] **Alert dismissals:** one package's alerts dismissed with a recorded reason, only when I ask, and never a critical one. A sweep proposes the low alerts Dependabot cannot update
 - [x] **Old secrets:** an Actions secret old enough that it may have expired gets an issue, from its name and date alone
 - [x] **Causes of a red workflow:** known failures recognised in code, so infrastructure can be retried past the streak and a refused token never is
 - [x] **Pruning branches:** a branch goes only when its tip is exactly the head of a PR merged into the default branch, and only the ones I name
