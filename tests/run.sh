@@ -3858,5 +3858,103 @@ check "a pin above the root is not read" \
 rm -rf "$nb_dir"
 
 echo
+echo "lockfile lines, for repo.sh grep --lockfiles"
+lock_lines() { # a path, the matched line numbers, then the file's text; the status and output, as JSON
+  local status=0 out
+  out="$({ tr ' ' '\n' <<<"$2"; echo --; printf '%s\n' "$3"; } | awk -v path="$1" -f scripts/lockfile-lines.awk 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
+}
+ll_pnpm="lockfileVersion: '9.0'
+
+overrides:
+  css-what@>=2.0.0 <8.1.0: ^8.1.0
+
+importers:
+
+  .:
+    devDependencies:
+      cheerio:
+        specifier: ^1.1.2
+
+  examples/public-demo:
+    dependencies:
+      cheerio:
+        specifier: ^1.1.2
+        version: 1.2.0
+
+packages:
+
+  '@babel/core@7.29.0':
+    resolution: {integrity: sha512-x}
+
+snapshots:
+
+  cheerio-select@2.1.0:
+    dependencies:
+      css-what: 8.1.0
+
+  css-what@8.1.0: {}"
+check "pnpm: each line names its package, importer or section, and an entry's own line none" \
+  '.status == 0 and (.out | split("\n")) == [
+     "pnpm-lock.yaml:1:lockfileVersion: '"'"'9.0'"'"'",
+     "pnpm-lock.yaml:4:css-what@>=2.0.0 <8.1.0: ^8.1.0 (in overrides)",
+     "pnpm-lock.yaml:10:cheerio: (in the root project)",
+     "pnpm-lock.yaml:15:cheerio: (in examples/public-demo)",
+     "pnpm-lock.yaml:21:'"'"'@babel/core@7.29.0'"'"':",
+     "pnpm-lock.yaml:22:resolution: {integrity: sha512-x} (in @babel/core@7.29.0)",
+     "pnpm-lock.yaml:28:css-what: 8.1.0 (in cheerio-select@2.1.0)",
+     "pnpm-lock.yaml:30:css-what@8.1.0: {}"]' \
+  "$(lock_lines pnpm-lock.yaml "1 4 10 15 21 22 28 30" "$ll_pnpm")"
+ll_npm='{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {
+      "name": "demo",
+      "devDependencies": {
+        "cheerio": "^1.1.2"
+      }
+    },
+    "node_modules/cheerio-select": {
+      "version": "2.1.0",
+      "dependencies": {
+        "css-what": "^6.1.0"
+      }
+    }
+  }
+}'
+check "npm: a line under packages names its node_modules path, or the root project" \
+  '.status == 0 and (.out | split("\n")) == [
+     "app/npm-shrinkwrap.json:2:\"name\": \"demo\",",
+     "app/npm-shrinkwrap.json:6:\"name\": \"demo\", (in the root project)",
+     "app/npm-shrinkwrap.json:8:\"cheerio\": \"^1.1.2\" (in the root project)",
+     "app/npm-shrinkwrap.json:11:\"node_modules/cheerio-select\": {",
+     "app/npm-shrinkwrap.json:14:\"css-what\": \"^6.1.0\" (in node_modules/cheerio-select)"]' \
+  "$(lock_lines app/npm-shrinkwrap.json "2 6 8 11 14" "$ll_npm")"
+ll_yarn='# yarn lockfile v1
+
+
+"@babel/core@^7.0.0", "@babel/core@^7.1.0":
+  version "7.29.0"
+
+cheerio-select@^2.1.0:
+  version "2.1.0"
+  dependencies:
+    css-what "^6.1.0"
+
+"css-what@^6.1.0":
+  version "6.2.2"'
+check "yarn: a line names the key above it, unquoted when it is one" \
+  '.status == 0 and (.out | split("\n")) == [
+     "yarn.lock:1:# yarn lockfile v1",
+     "yarn.lock:5:version \"7.29.0\" (in \"@babel/core@^7.0.0\", \"@babel/core@^7.1.0\")",
+     "yarn.lock:10:css-what \"^6.1.0\" (in cheerio-select@^2.1.0)",
+     "yarn.lock:13:version \"6.2.2\" (in css-what@^6.1.0)"]' \
+  "$(lock_lines yarn.lock "1 5 10 13" "$ll_yarn")"
+check "a file that is not a lockfile is refused" \
+  '.status == 1 and (.out | test("not a lockfile: package.json"))' \
+  "$(lock_lines package.json "1" '{}')"
+
+echo
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

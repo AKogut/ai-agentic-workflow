@@ -305,7 +305,7 @@ Every action kogut takes is one of these calls. Each checks the rules again befo
 | `run-cause.sh <repo> <run-id>` | Reduces a failed run to the name of a known failure, which is all `collect.sh` keeps |
 | `releases.sh new <before> <after>` | Lists the releases only the newer lockfile locks. `releases.sh published <days>` dates them on npm |
 | `registry.sh <npm\|rubygems> <package> [<version>]` | What npm or RubyGems says about one package (latest version, release dates, deprecation), with the host fixed: the model's only way to ask a registry |
-| `repo.sh <repo> <grep\|show\|ls\|log> ...` | Reads a watched repository's local clone at its default branch, without checking anything out |
+| `repo.sh <repo> <grep\|show\|ls\|log> ...` | Reads a watched repository's local clone at its default branch, without checking anything out. `grep` leaves lockfiles out; `grep --lockfiles` searches only them and names the package or workspace project each line belongs to |
 
 ## Project structure
 
@@ -330,7 +330,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 | Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`verdicts.sh`](scripts/verdicts.sh), [`verdicts.jq`](scripts/verdicts.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq), [`ideas.jq`](scripts/ideas.jq), [`ideas-out.jq`](scripts/ideas-out.jq), [`propose-ideas.sh`](scripts/propose-ideas.sh) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |
 | Reports | [`notify.sh`](scripts/notify.sh), [`digest.sh`](scripts/digest.sh), [`digest.jq`](scripts/digest.jq), [`summary.jq`](scripts/summary.jq), [`progress.sh`](scripts/progress.sh), [`progress.jq`](scripts/progress.jq) |
-| Operations | [`daily.sh`](scripts/daily.sh), [`digest-schedule.sh`](scripts/digest-schedule.sh), [`hold.sh`](scripts/hold.sh), [`app.sh`](scripts/app.sh), [`lib.sh`](scripts/lib.sh), [`repo.sh`](scripts/repo.sh), [`failed-log.sh`](scripts/failed-log.sh) |
+| Operations | [`daily.sh`](scripts/daily.sh), [`digest-schedule.sh`](scripts/digest-schedule.sh), [`hold.sh`](scripts/hold.sh), [`app.sh`](scripts/app.sh), [`lib.sh`](scripts/lib.sh), [`repo.sh`](scripts/repo.sh), [`lockfile-lines.awk`](scripts/lockfile-lines.awk), [`failed-log.sh`](scripts/failed-log.sh) |
 
 ## Development
 
