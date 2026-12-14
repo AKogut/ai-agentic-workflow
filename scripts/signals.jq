@@ -174,11 +174,21 @@ def fixed_alerts($dir; $updates; $alerts):
          alerts: (map(.number) | sort)})
   | sort_by(-(.severity | severity_rank), .package);
 
-# Whether Dependabot said it cannot make a security update for the alert's
-# package in the alert's directory ($not_possible from collect.sh).
-def not_possible($a; $not_possible):
+# What Dependabot said about the alert: the entries of $not_possible (from
+# collect.sh) for the alert's package in the alert's directory, from a run made
+# at or after the alert was raised. An older word was about an earlier alert,
+# such as mobile's glob in /app from November, and says nothing about this one,
+# and an alert whose date is unknown, as in a snapshot from before it was read,
+# matches none.
+def not_possible_word($a; $not_possible):
   ($a.manifest | manifest_dir) as $dir
-  | $dir != null and any($not_possible[]; .package == $a.package and .directory == $dir);
+  | if $dir == null or ($a.created_at | type) != "string" then []
+    else [$not_possible[] | select(.package == $a.package and .directory == $dir
+        and ((.run.at // "") | type) == "string" and (.run.at // "") >= $a.created_at)]
+    end;
+
+# Whether Dependabot said it cannot make a security update for the alert.
+def not_possible($a; $not_possible): not_possible_word($a; $not_possible) != [];
 
 # The packages with an alert that no open Dependabot PR fixes and kogut takes
 # on: a critical or high one, and a medium one whose security update Dependabot
@@ -208,7 +218,7 @@ def dismissable_alerts($alerts; $not_possible):
   [.[].fixes[].alerts[] | select(. != null)] as $fixed
   | [$alerts[] | select(.manifest != null)]
   | group_by([.package, .manifest])
-  | map(select(all(.[]; .severity == "low") and not_possible(.[0]; $not_possible)
+  | map(select(all(.[]; .severity == "low") and all(.[]; not_possible(.; $not_possible))
         and all(.[]; .number | IN($fixed[]) | not))
       | {package: .[0].package, manifest: .[0].manifest, count: length,
          alerts: (map(.number) | sort), url: (min_by(.number) | .url)})
@@ -1299,7 +1309,9 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           | (.alerts.items | alert_summary)
           + {uncovered: ($dependabot | uncovered_packages($r.alerts.items // []; $not_possible)),
              dismissable: ($dependabot | dismissable_alerts($r.alerts.items // []; $not_possible)),
-             not_possible: [$not_possible[] | {package, directory}],
+             # Only Dependabot's word on an open alert, raised before that word.
+             not_possible: ([($r.alerts.items // [])[] as $a | not_possible_word($a; $not_possible)[]
+               | {package, directory}] | unique),
              not_possible_status: ($r.dependabot_updates.status // null)}),
         runtime: $runtime,
         docs: docs_signal($runtime),

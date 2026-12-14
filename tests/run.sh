@@ -2296,13 +2296,23 @@ check "a critical alert a PR fixes is covered, and the finding lists the rest wo
 # ws in the root while its medium alert is in app/, minimatch and nanoid only at
 # low, and qs, which a PR fixes, as one fixes nanoid. Of the low alerts, css-what
 # shares its manifest with a medium one, and lodash has no word from Dependabot.
+# glob (medium) and yaml (low) were raised after Dependabot's word on them, and
+# lodash-old has a word but no alert.
 check "a medium alert Dependabot cannot update in its directory is uncovered, and no other medium or low one" \
-  'repo("stuck") | .alerts.uncovered == ["css-what"]
-   and .alerts.not_possible_status == "ok" and (.alerts.not_possible | length) == 6' "$uncovered"
+  'repo("stuck") | .alerts.uncovered == ["css-what"] and .alerts.not_possible_status == "ok"' "$uncovered"
+check "Dependabot's word counts only for an open alert raised before it" \
+  'repo("stuck") | .alerts.not_possible == [{package: "css-what", directory: "/"}, {package: "minimatch", directory: "/"},
+     {package: "nanoid", directory: "/"}, {package: "qs", directory: "/"}, {package: "ws", directory: "/"},
+     {package: "css-what", directory: "/examples/wdio9"}]
+   and (.alerts.uncovered | index("glob") | not) and ([.alerts.dismissable[].package] | index("yaml") | not)' "$uncovered"
+check "and an alert whose date is unknown, as in a snapshot from before it was read, matches no word" \
+  '.repos[0].alerts | .uncovered == [] and .dismissable == [] and .not_possible == []' \
+  "$(jq '.repos = [.repos[] | select(.name == "stuck") | .alerts.items |= map(del(.created_at))]' \
+       tests/fixtures/uncovered.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -c -f scripts/signals.jq)"
 check "only medium alerts kogut takes on make the finding, under a title that says so" \
   'repo("stuck") | [.findings[] | select(.key == "alerts")] == [{key: "alerts", kind: "alerts", auto: true,
      title: "Security: medium Dependabot alerts Dependabot cannot update",
-     facts: {by_severity: {medium: 4, low: 5},
+     facts: {by_severity: {medium: 5, low: 6},
        packages: [{package: "css-what", severity: "medium", count: 3, patched: ["8.1.0"], url: "https://example.com/stuck/security/dependabot/2"}],
        uncovered: ["css-what"],
        not_possible: [{package: "css-what", directory: "/"}, {package: "css-what", directory: "/examples/wdio9"}]},
@@ -2315,6 +2325,19 @@ check "and such an alert alone opens no finding and no task" \
   '.repos[0] | (.alerts.dismissable | length) == 1 and .findings == [] and .tasks == []' \
   "$(jq '.repos = [.repos[] | select(.name == "stuck") | .alerts.items |= map(select(.number == 4)) | .kogut_issues = []]' \
        tests/fixtures/uncovered.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -c -f scripts/signals.jq)"
+# The digest and the summary on a repository whose only news is two such low
+# alerts, one with a package and a manifest outside plain characters.
+da_in="$(jq -cn '{repos: [{name: "r", url: "https://example/r", ci_failing: [], dependabot_prs: [], kogut_prs: [], tasks: [], other_prs: [],
+  workflows_disabled: [], hygiene_issues: [], alerts: {by_severity: {low: 2}, dismissable: [
+    {package: "minimatch", manifest: "app/package-lock.json", count: 1, alerts: [4], url: "https://example/r/security/dependabot/4"},
+    {package: "bad`name", manifest: "x y/package-lock.json", count: 2, alerts: [5, 6], url: "https://example/r/security/dependabot/5"}]}}]}')"
+da_digest="$(jq -c -f scripts/digest.jq <<<"$da_in")"
+check "the digest lists the low alerts Dependabot cannot update, naming only plain packages and manifests, and turns yellow" \
+  '.[0].status == "yellow" and (.[0].text | contains("**Low alerts Dependabot cannot update, to dismiss or keep:**\n- [1 low alert for `minimatch`](https://example/r/security/dependabot/4) in `app/package-lock.json`\n- [2 low alerts for a package](https://example/r/security/dependabot/5)")
+     and (contains("Nothing needs you") | not) and (contains("bad") | not))' "$da_digest"
+check "and the summary lists them under what waits for the owner" \
+  '.text | contains("**Waits for you**\n- r [1 low alert for `minimatch`](https://example/r/security/dependabot/4) in `app/package-lock.json`: Dependabot cannot update it, so dismiss it or keep it\n- r [2 low alerts for a package](https://example/r/security/dependabot/5): Dependabot cannot update it, so dismiss it or keep it")' \
+  "$(jq -c --argjson reports "$da_digest" -f scripts/summary.jq <<<"$da_in")"
 check "kogut takes on its alerts issue for a medium alert Dependabot cannot update" \
   'task("stuck"; 60) | .auto and .needs == "start" and .finding' "$uncovered"
 check "without Dependabot's word, as in a snapshot from before it was read, a medium alert stays with the owner" \

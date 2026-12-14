@@ -12,9 +12,10 @@
 # - Waits for you: kogut's PRs for the owner to review or take over, Dependabot
 #   PRs ready by the gate, answered tasks and feature plans, and what only the
 #   owner can do: replace a token a workflow was refused, rotate an old secret,
-#   cut a release for merged work that waits for one, and merge a release PR
-#   of the owner's own (kogut's are with kogut's PRs, and a draft is still the
-#   owner's work in progress).
+#   cut a release for merged work that waits for one, merge a release PR of
+#   the owner's own (kogut's are with kogut's PRs, and a draft is still the
+#   owner's work in progress), and dismiss or keep a low alert Dependabot
+#   cannot update.
 # - Red: red workflows on the default branch (Dependabot's own runs aside) and
 #   workflows GitHub refuses to start, as in digest.jq, critical and high
 #   alerts, and PRs with red checks that the cooldown list does not already show.
@@ -35,6 +36,12 @@ def release_url($url; $branch):
   if (.tag // "" | test("^[A-Za-z0-9._-]+$")) then "\($url)/compare/\(.tag)...\($branch)"
   else .url // "\($url)/releases" end;
 def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.kind) (\(.cause.signature))" end;
+# A low alert Dependabot cannot update, as digest.jq names it.
+def dismissable_alert:
+  "[\(.count) low alert\(if .count == 1 then "" else "s" end) for "
+  + (if (.package | type) == "string" and (.package | test("^[A-Za-z0-9._@/~-]+$")) then "`\(.package)`" else "a package" end)
+  + "](\(.url))"
+  + (if (.manifest | type) == "string" and (.manifest | test("^[A-Za-z0-9._@/-]+$")) then " in `\(.manifest)`" else "" end);
 
 . as $root
 | [.repos[] | select(.error | not)] as $read
@@ -60,7 +67,9 @@ def red_cause: if (.cause.signature // null) == null then "" else ": \(.cause.ki
              "\($n) [\(.count) change\(if .count == 1 then "" else "s" end) since \(.tag // "the latest release")](\(release_url($u; $b))): not released, the oldest since \(.oldest_at[0:10])"
            end]
      + [(.release.version_prs // [])[] | select((.kogut | not) and (.draft | not))
-         | "\($n) \(link): a release PR, for you to review and merge"])[]
+         | "\($n) \(link): a release PR, for you to review and merge"]
+     + [(.alerts.dismissable // [])[]
+         | "\($n) \(dismissable_alert): Dependabot cannot update it, so dismiss it or keep it"])[]
   ] as $waits
 
 | [$read[] | .name as $n | .url as $u | (.default_branch // "the default branch") as $b | (.alerts.by_severity // {}) as $s
