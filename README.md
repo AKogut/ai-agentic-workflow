@@ -120,7 +120,7 @@ Each repository gets a report on every run, even when nothing needs doing, so a 
 | **Ideas** `/kogut ideas` | me, on demand | a scout per repository in the feature lane proposes a few ideas as `kogut-idea` issues | nothing to merge: my `kogut-feature` label sends one to the feature lane |
 | **Daily job** `./scripts/daily.sh` | me, on demand (off launchd since 9 Dec 2026) | the unattended patch tier, then the digest, with no model | the job, within that tier |
 
-kogut also takes on two kinds of its own issues without a label: critical and high alerts that no open Dependabot PR fixes, and a major bump that needs a migration. I still merge every PR kogut opens.
+kogut also takes on two kinds of its own issues without a label: critical and high alerts that no open Dependabot PR fixes, along with medium ones Dependabot says it cannot update, and a major bump that needs a migration. I still merge every PR kogut opens.
 
 ## Agents in parallel
 
@@ -325,7 +325,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 
 | Area | Scripts |
 |---|---|
-| Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`registry.sh`](scripts/registry.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq), [`doc-node.jq`](scripts/doc-node.jq), [`changeset.jq`](scripts/changeset.jq) |
+| Collect and decide | [`collect.sh`](scripts/collect.sh), [`signals.jq`](scripts/signals.jq), [`releases.sh`](scripts/releases.sh), [`registry.sh`](scripts/registry.sh), [`run-cause.sh`](scripts/run-cause.sh), [`causes.jq`](scripts/causes.jq), [`doc-node.jq`](scripts/doc-node.jq), [`changeset.jq`](scripts/changeset.jq), [`dependabot-run.jq`](scripts/dependabot-run.jq) |
 | Act on GitHub | [`merge-dependabot.sh`](scripts/merge-dependabot.sh), [`auto-merge.sh`](scripts/auto-merge.sh), [`run-workflow.sh`](scripts/run-workflow.sh), [`dispatch-inputs.awk`](scripts/dispatch-inputs.awk), [`dependabot-command.sh`](scripts/dependabot-command.sh), [`dismiss-alert.sh`](scripts/dismiss-alert.sh), [`dismiss.jq`](scripts/dismiss.jq), [`prune-branches.sh`](scripts/prune-branches.sh) |
 | Issues, tasks and features | [`issues.sh`](scripts/issues.sh), [`issues.jq`](scripts/issues.jq), [`agent-plan.sh`](scripts/agent-plan.sh), [`agent-plan.jq`](scripts/agent-plan.jq), [`verdicts.sh`](scripts/verdicts.sh), [`verdicts.jq`](scripts/verdicts.jq), [`task-reply.sh`](scripts/task-reply.sh), [`feature.jq`](scripts/feature.jq), [`feature-state.jq`](scripts/feature-state.jq), [`ideas.jq`](scripts/ideas.jq), [`ideas-out.jq`](scripts/ideas-out.jq), [`propose-ideas.sh`](scripts/propose-ideas.sh) |
 | Fixes | [`fix-start.sh`](scripts/fix-start.sh), [`fix-lockfile.sh`](scripts/fix-lockfile.sh), [`fix-diff.sh`](scripts/fix-diff.sh), [`open-fix-pr.sh`](scripts/open-fix-pr.sh), [`update-fix-pr.sh`](scripts/update-fix-pr.sh), [`pr-feedback.sh`](scripts/pr-feedback.sh) |

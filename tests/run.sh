@@ -723,7 +723,7 @@ check "a package carries its worst alert, its count and every fixed version" \
 check "an alert without a fix leaves the fixed versions empty" \
   'repo("alpha") | .alerts.packages[2].patched == []'
 check "a repository without alerts has an empty summary" \
-  'repo("beta") | .alerts == {total: 0, by_severity: {}, packages: [], uncovered: []}'
+  'repo("beta") | .alerts == {total: 0, by_severity: {}, packages: [], uncovered: [], not_possible: [], not_possible_status: null}'
 
 echo
 echo "findings tracked as issues"
@@ -2283,6 +2283,45 @@ check "an alert without a number is never covered" \
 check "a critical alert a PR fixes is covered, and the finding lists the rest worst first" \
   'repo("ranges") | .alerts.uncovered == ["brace-expansion", "ms", "qs"]
    and (.findings[] | select(.key == "alerts") | .facts.uncovered) == ["brace-expansion", "ms", "qs"]' "$uncovered"
+# On stuck, Dependabot said it cannot update css-what in both its directories,
+# ws only in another directory, minimatch only at low, and qs, which a PR fixes.
+check "a medium alert Dependabot cannot update in its directory is uncovered, and no other medium or low one" \
+  'repo("stuck") | .alerts.uncovered == ["css-what"]
+   and .alerts.not_possible_status == "ok" and (.alerts.not_possible | length) == 5' "$uncovered"
+check "only medium alerts kogut takes on make the finding, under a title that says so" \
+  'repo("stuck") | [.findings[] | select(.key == "alerts")] == [{key: "alerts", kind: "alerts", auto: true,
+     title: "Security: medium Dependabot alerts Dependabot cannot update",
+     facts: {by_severity: {medium: 4, low: 1},
+       packages: [{package: "css-what", severity: "medium", count: 2, patched: ["8.1.0"], url: "https://example.com/stuck/security/dependabot/2"}],
+       uncovered: ["css-what"],
+       not_possible: [{package: "css-what", directory: "/"}, {package: "css-what", directory: "/examples/wdio9"}]},
+     slug: "alerts"}]' "$uncovered"
+check "kogut takes on its alerts issue for a medium alert Dependabot cannot update" \
+  'task("stuck"; 60) | .auto and .needs == "start" and .finding' "$uncovered"
+check "without Dependabot's word, as in a snapshot from before it was read, a medium alert stays with the owner" \
+  'repo("unread") | .alerts.uncovered == [] and .findings == [] and .alerts.not_possible_status == null' "$uncovered"
+check "the issue names the directories Dependabot cannot update" \
+  '.[0] | .action == "open" and (.body | contains("- **css-what**: medium, 2 alerts, fixed in 8.1.0")
+     and contains("\n- Dependabot cannot update **css-what** in `/`, `/examples/wdio9`"))' \
+  "$(jq -c -n -L scripts --argjson d "$(jq -c '.repos[] | select(.name == "stuck")' <<<"$uncovered")" \
+    'include "issues"; plan($d; []; {}; "2026-10-30"; "https://example.com/kogut")')"
+
+echo
+echo "Dependabot runs, as dependabot-run.jq reads their titles"
+dr_of() { jq -cn --arg t "$1" '{"1": [{id: 1, title: $t}]}' | jq -c -f scripts/dependabot-run.jq | jq -c '.["1"][0]'; }
+check "a security update names its ecosystem, directory and one package, and the title is dropped" \
+  '. == {id: 1, update: {ecosystem: "npm_and_yarn", directory: "/examples/reporter-smoke/wdio9", packages: ["css-what"]}}' \
+  "$(dr_of 'npm_and_yarn in /examples/reporter-smoke/wdio9 for css-what - Update #1788038609')"
+check "the root reads as /, written / or /." \
+  '[.[].update.directory] == ["/", "/"]' \
+  "$(printf '%s\n' "$(dr_of 'npm_and_yarn in /. for css-what - Update #1')" "$(dr_of 'npm_and_yarn in / for zod - Update #2')" | jq -cs .)"
+check "a version update names every package, scoped ones included" \
+  '.update.packages == ["@trpc/server", "next", "@anthropic-ai/sdk"]' \
+  "$(dr_of 'npm_and_yarn in / for @trpc/server, next, @anthropic-ai/sdk - Update #3')"
+check "a title of any other form, or with a name outside plain characters, names nothing" \
+  '[.[].update] == [null, null, null, null]' \
+  "$(printf '%s\n' "$(dr_of 'Dependabot Updates')" "$(dr_of 'npm_and_yarn in / for a`b - Update #4')" \
+     "$(dr_of 'npm_and_yarn in /../x for a - Update #5')" "$(dr_of 'npm_and_yarn in / for css-what - Update #6 extra')" | jq -cs .)"
 
 echo
 echo "which jobs of a failed run are read"
@@ -3136,8 +3175,14 @@ check "the alerts issue stays open while the alerts could not be read" \
   '.[0] | .action == "keep" and .number == 5' \
   "$(ra_plan '{"findings": [], "hygiene": {"dependabot_alerts": "unavailable"}, "runtime": {"judged": true}, "secrets": {"status": "ok"}}')"
 check "and closes once they read clean" \
-  '.[0] | .action == "close" and (.comment | contains("no critical or high Dependabot alerts are open"))' \
+  '.[0] | .action == "close" and (.comment | contains("no critical or high Dependabot alert is open, and no medium one Dependabot cannot update"))' \
   "$(ra_plan '{"findings": [], "hygiene": {"dependabot_alerts": "ok"}, "runtime": {"judged": true}, "secrets": {"status": "ok"}}')"
+check "it stays open while a medium alert is open and Dependabot's runs were not read in full" \
+  '.[0] | .action == "keep" and .number == 5' \
+  "$(ra_plan '{"findings": [], "hygiene": {"dependabot_alerts": "ok"}, "alerts": {"by_severity": {"medium": 1}, "not_possible_status": "partial"}, "runtime": {"judged": true}, "secrets": {"status": "ok"}}')"
+check "but not for want of Dependabot's runs once no medium alert is open" \
+  '.[0] | .action == "close"' \
+  "$(ra_plan '{"findings": [], "hygiene": {"dependabot_alerts": "ok"}, "alerts": {"by_severity": {"low": 1}, "not_possible_status": "partial"}, "runtime": {"judged": true}, "secrets": {"status": "ok"}}')"
 echo
 echo "merged work that waits for a release"
 # changeset.jq on texts built in jq, where \($q) is a single quote.

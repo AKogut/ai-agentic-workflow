@@ -26,6 +26,9 @@ def facts:
     + ([.facts.packages[] | "- **\(.package)**: \(.severity), \(.count) alert\(if .count > 1 then "s" else "" end), "
         + (if .patched == [] then "no fixed version yet" else "fixed in \(.patched | join(" / "))" end)
         + " · [worst alert](\(.url))"] | join("\n"))
+    + ((.facts.not_possible // []) | group_by(.package)
+        | map("\n- Dependabot cannot update **\(.[0].package)** in " + (map("`\(.directory)`") | join(", ")))
+        | join(""))
   elif .kind == "hygiene" then [.facts.issues[] | "- \(.)"] | join("\n")
   elif .kind == "major" then [.facts.prs[] | "- #\(.number): \(.versions | join(", "))"] | join("\n")
   elif .kind == "runtime" then .facts as $f
@@ -91,7 +94,7 @@ def closing($today):
      elif .key == "docs:social-preview" then "the social preview is as new as the page it is rendered from."
      elif $kind == "ci" then "`\($what)` is no longer failing on the default branch."
      elif $kind == "workflow-disabled" then "`\($what)` is enabled again."
-     elif $kind == "alerts" then "no critical or high Dependabot alerts are open."
+     elif $kind == "alerts" then "no critical or high Dependabot alert is open, and no medium one Dependabot cannot update."
      elif $kind == "hygiene" then "no hygiene gaps are left."
      elif $kind == "major" then "no open Dependabot PR takes `\($what)` to a new major."
      elif $kind == "runtime" then "the Node pin is no longer past its end of life or outside `engines`."
@@ -111,7 +114,8 @@ def closing($today):
 #   close   an issue whose finding is gone. A runtime, docs or release finding
 #           kogut could not judge this run, or a secrets, alerts, startup or
 #           social preview finding when what it rests on could not be read in
-#           full, is not gone, so its issue is kept. Neither is a release
+#           full (for alerts, the alerts, or Dependabot's runs while a medium
+#           alert is open), is not gone, so its issue is kept. Neither is a release
 #           finding whose work still waits while a version PR is open: the PR
 #           can still be closed unmerged. A release finding in a repository
 #           policy.release_ignore names is closed, and its comment says why.
@@ -132,6 +136,8 @@ def plan($d; $issues; $texts; $today; $home):
       | if (.key == "runtime:node" and ($d.runtime.judged | not))
           or (.key == "secrets:age" and $d.secrets.status != "ok")
           or (.key == "alerts" and $d.hygiene.dependabot_alerts == "unavailable")
+          or (.key == "alerts" and ($d.alerts.by_severity.medium // 0) > 0
+              and ($d.alerts.not_possible_status // "ok") != "ok")
           or ((.key | startswith("ci:startup:")) and ($d.ci_startup.status // "unavailable") != "ok")
           or (.key == "docs:node" and ($d.docs.judged | not))
           or (.key == "docs:social-preview" and ($d.social_preview.status // "unavailable") != "ok")
