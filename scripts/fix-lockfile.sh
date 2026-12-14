@@ -41,9 +41,13 @@ project="$worktree/$dir"
 # own changes are not the fix's.
 from=HEAD
 [ ! -f "$worktree.pr" ] || from="$(jq -r '.base // "HEAD"' "$worktree.pr")"
-if { git -C "$worktree" diff --name-only --no-renames "$from"
-  git -C "$worktree" ls-files --others --exclude-standard; } |
-  grep -qE '(^|/)(\.npmrc|\.pnpmfile\.c?js|\.pnpmfile\.mjs|\.yarnrc(\.yml)?)$'; then
+# Read in full before the match: grep -q at the end of a pipe can exit before git
+# is done writing, and under pipefail git's SIGPIPE would then hide the match and
+# let the run go on. A git that fails stops the script instead.
+changed="$(git -C "$worktree" diff --name-only --no-renames "$from")"
+untracked="$(git -C "$worktree" ls-files --others --exclude-standard)"
+if grep -qE '(^|/)(\.npmrc|\.pnpmfile\.c?js|\.pnpmfile\.mjs|\.yarnrc(\.yml)?)$' <<<"$changed
+$untracked"; then
   die "the fix changes package manager configuration (.npmrc or a pnpmfile); refusing to run it"
 fi
 

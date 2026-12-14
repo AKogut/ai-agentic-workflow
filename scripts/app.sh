@@ -112,7 +112,7 @@ EOF
       [ -n "$pem" ] || die "no $slug.*.private-key.pem in ~/Downloads; generate one in the App's settings"
     fi
     [ -f "$pem" ] || die "no such file: $pem"
-    head -n 1 "$pem" | grep -qE '^-----BEGIN (RSA )?PRIVATE KEY-----$' || die "$pem is not a PEM private key"
+    grep -qE '^-----BEGIN (RSA )?PRIVATE KEY-----$' <<<"$(head -n 1 "$pem")" || die "$pem is not a PEM private key"
     key="$(kogut_app_key)"
     [ ! -e "$key" ] || die "a private key already exists at $key; move it away first"
     command -v curl >/dev/null || die "curl is not installed"
