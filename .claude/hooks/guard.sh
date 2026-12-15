@@ -72,7 +72,7 @@ shell_text() {
 }
 
 check_command() {
-  local cmd="$1" run segment
+  local cmd="$1" run calls
   run="$(shell_text "$cmd")"
   names_secret "$cmd" &&
     refuse "this command names a file that holds a secret (.env, a private key, gh's or kogut's config, SSH keys, the keychain). The scripts that need one read it themselves."
@@ -88,21 +88,24 @@ check_command() {
   grep -Eq '(^|[;&|(`[:space:]])printenv([;&|)`[:space:]]|$)|(^|[;&|(`][[:space:]]*)env[[:space:]]*($|[;&|)`])' <<<"$run" &&
     refuse "printing the environment is not allowed"
   # `env: ` is an object key or a label, never jq's env builtin.
+  # sed writes in full before grep -q reads: in a pipe, grep's exit at its first
+  # match would cut sed off, and pipefail would turn that match into a miss.
   if grep -Eq '(^|[^[:alnum:]_-])jq([[:space:]]|$)' <<<"$run" &&
-    sed -E 's/(^|[^[:alnum:]_.$-])env:([[:space:]]|$)/\1\2/g' <<<"$run" |
-    grep -Eq '\$ENV|(^|[^[:alnum:]_.$-])env([^[:alnum:]_]|$)'; then
+    grep -Eq '\$ENV|(^|[^[:alnum:]_.$-])env([^[:alnum:]_]|$)' \
+      <<<"$(sed -E 's/(^|[^[:alnum:]_.$-])env:([[:space:]]|$)/\1\2/g' <<<"$run")"; then
     refuse "jq's env and \$ENV print the environment, which is not allowed"
   fi
   # `gh api` takes a whole URL, or --hostname, and sends its request there, so
   # even its read-only form could carry data out in a path. GitHub API paths
   # only. The part from --jq or --template on is a filter, not the request.
-  while IFS= read -r segment; do
-    segment="$(sed -E 's/[[:space:]](--jq|-q|--template|-t)([[:space:]=].*)?$//' <<<"$segment")"
-    if grep -Eq '(^|[[:space:](])gh[[:space:]]+api([[:space:]]|$)' <<<"$segment" &&
-      grep -Eq '://|--hostname' <<<"$segment"; then
-      refuse "gh api takes a GitHub API path here, not a URL or another host"
-    fi
-  done < <(tr ';|&' '\n' <<<"$cmd")
+  # One pass over the whole command: a process per line took a command of 1,000
+  # lines past the hook's 10-second timeout, and a hook that times out refuses
+  # nothing.
+  calls="$(tr ';|&' '\n' <<<"$cmd" |
+    sed -E 's/[[:space:]](--jq|-q|--template|-t)([[:space:]=].*)?$//' |
+    grep -E '(^|[[:space:](])gh[[:space:]]+api([[:space:]]|$)')"
+  grep -Eq '://|--hostname' <<<"$calls" &&
+    refuse "gh api takes a GitHub API path here, not a URL or another host"
   if grep -Eq '\.claude/(settings(\.local)?\.json|hooks)' <<<"$cmd" &&
     grep -Eq '>|(^|[[:space:];&|(])(tee|mv|cp|rm|ln|chmod|chown|truncate|dd|install|patch|ed)([[:space:]]|$)|(sed|perl|ruby)[[:space:]]+(-[[:alnum:]]*[[:space:]]+)*-[[:alnum:]]*i|python|node' <<<"$cmd"; then
     ask "this command may change what an agent can run without asking; only the owner approves that"
