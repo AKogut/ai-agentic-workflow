@@ -34,17 +34,17 @@
 
 ## Results
 
-What kogut did in its first six weeks, from 30 Oct to 8 Dec 2026, as counted by `/kogut progress`:
+What kogut did from 30 Oct to 15 Dec 2026, as counted by `/kogut progress`:
 
-| **82** | **90** | **46** | **66** | **863** |
+| **104** | **105** | **48** | **64** | **903** |
 |:---:|:---:|:---:|:---:|:---:|
-| Dependabot PRs merged | fix and feature PRs opened, 88 merged after my review | issues filed, 21 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
+| Dependabot PRs merged | fix and feature PRs opened, 104 merged on my approval | issues filed, 24 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
-Over the same weeks 468 Dependabot alerts were closed across the seven repositories, by kogut's merges and fixes and by mine, and none critical or high is open.
+Over the same weeks 483 Dependabot alerts were closed across the seven repositories, by kogut's merges and fixes and by mine, and none is open.
 
 ## Highlights
 
-- **Deterministic core, model at the edges.** 46 bash and jq scripts collect state, apply the merge gate and carry out every action. The model is called in only for what needs judgement: release notes read against the code, and the cause of a red workflow.
+- **Deterministic core, model at the edges.** 47 bash and jq scripts collect state, apply the merge gate and carry out every action. The model is called in only for what needs judgement: release notes read against the code, and the cause of a red workflow.
 - **Guardrails the model cannot argue with.** Approvals are permission rules in the harness (`allow`, `ask`, `deny`), not sentences in a prompt. The merge policy is tested code, so a persuasive PR body cannot talk the agent past a blocker.
 - **Its own identity, with least privilege.** kogut writes as the GitHub App `kogut-agent[bot]`, which is on no ruleset's bypass list. Every token it writes with lasts an hour and covers one repository, and its history stays apart from mine.
 - **Built for hostile input.** Release notes, PR bodies and CI logs are treated as untrusted. A log is reduced to the name of a known failure before anything is stored, and Discord posts go out with mentions off.
