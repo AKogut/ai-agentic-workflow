@@ -100,7 +100,7 @@ flowchart LR
 4. **Act.** Every write goes through a script that checks the rules again. [`merge-dependabot.sh`](scripts/merge-dependabot.sh) merges only what the gate calls ready, pinned to the commit it judged and never with `--admin`. [`run-workflow.sh`](scripts/run-workflow.sh) retries, restarts or re-enables a workflow where the rules say so, and retries the failed run of a red Dependabot PR once per head. A permission hook approves each call and refuses a short critical list.
 5. **Remember.** [`issues.sh`](scripts/issues.sh) keeps one GitHub issue per finding, under a stable key. A run updates the issue instead of opening a duplicate, and closes it once the finding is gone, so the issue list is kogut's memory between runs.
 6. **Fix.** [`fix-start.sh`](scripts/fix-start.sh) opens a worktree, the model makes the smallest change there, and [`open-fix-pr.sh`](scripts/open-fix-pr.sh) scans it with gitleaks and opens it as `kogut-agent[bot]`. Follow-ups take the PR to green, and a conflict gets its base merged in. I merge.
-7. **Report.** Each repository gets one block in the terminal and in its own Discord channel. A daily digest and a summary across all of them go out every morning, without the model.
+7. **Report.** Each repository gets one block in the terminal and in its own Discord channel. When I run the daily job, a digest per repository and a summary across all of them go out as well, without the model.
 
 Each repository gets a report on every run, even when nothing needs doing, so a quiet channel means kogut did not run rather than that all is well. An excerpt from a real run:
 
@@ -388,7 +388,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Dependabot commands:** stuck Dependabot PRs get `@dependabot rebase` or `recreate`, under my login, because Dependabot refuses an App
 - [x] **Progress:** `/kogut progress`, what kogut did over a window next to what I did
 - [x] **Workflow runs:** a retry, a run at the current head, a workflow turned back on, or a run on a PR's branch, by `kogut-agent[bot]`
-- [x] **Daily digest:** each repository's state in its channel every morning, without the model
+- [x] **Daily digest:** each repository's state in its channel whenever I run the daily job, without the model
 - [x] **Node runtime:** each repository's Node pin checked against Node's release schedule and its own `engines`
 - [x] **Alert dismissals:** one package's alerts dismissed with a recorded reason, only when I ask, and never a critical one. A sweep, the digest and the summary propose the low alerts Dependabot cannot update
 - [x] **Old secrets:** an Actions secret old enough that it may have expired gets an issue, from its name and date alone
