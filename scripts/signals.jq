@@ -1175,11 +1175,14 @@ def findings:
                uncovered: [($serious + $stuck)[] | select(.package | IN($r.alerts.uncovered[])) | .package],
                not_possible: [$r.alerts.not_possible[] | select(.package | IN([($serious + $stuck)[].package][]))]}}
           end),
-      (if $r.hygiene_issues == [] then empty else
-         {key: "hygiene", kind: "hygiene", auto: true,
-          title: "Repository hygiene gaps",
-          facts: {issues: $r.hygiene_issues}}
-       end),
+      # What only this machine or this reading knows is in the report and in no
+      # issue: an issue is public, and nobody can fix it in the repository.
+      (($r.hygiene_issues - $r.hygiene_notes) as $gaps
+        | if $gaps == [] then empty else
+            {key: "hygiene", kind: "hygiene", auto: true,
+             title: "Repository hygiene gaps",
+             facts: {issues: $gaps}}
+          end),
       ($r.runtime | select(.flagged)
         | {key: "runtime:node", kind: "runtime", auto: true,
            title: (if .phase == "eol" then "Runtime: Node \(.line) is past its end of life"
@@ -1336,6 +1339,13 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           + dependabot_command($owner; $r.repo.last_commit_at; $r.workflows // [])]
         | split_majors | split_lockstep | map(.ready_to_merge = (.blockers == []))) as $dependabot
     | runtime_signal($node_schedule) as $runtime
+    # The entries of hygiene_issues that are no gap in the repository: alerts
+    # this run could not read, and a clone missing on this machine, named
+    # without the path to it, since a report goes to a channel.
+    | [
+        (if .alerts.status == "unavailable" then "Dependabot alerts could not be read" else empty end),
+        (if .local_clone.present | not then "no local clone of it (\(.local_clone.path // "" | split("/") | last // "no path set"))" else empty end)
+      ] as $notes
     | {
         name,
         url: .repo.html_url,
@@ -1379,6 +1389,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         secrets: secrets_signal($p),
         hygiene: {
           required_checks: $required,
+          required_checks_unread: (.required_checks_unread == true),
           auto_merge: .repo.allow_auto_merge,
           delete_branch_on_merge: .repo.delete_branch_on_merge,
           dependabot_config: .dependabot_config,
@@ -1394,13 +1405,13 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           (if .repo.allow_auto_merge == false then "auto-merge is disabled" else empty end),
           (if .dependabot_config == false then "no .github/dependabot.yml" else empty end),
           (if .alerts.status == "disabled" then "Dependabot alerts are disabled" else empty end),
-          (if .alerts.status == "unavailable" then "Dependabot alerts could not be read" else empty end),
           (if $idle >= $p.inactivity_warn_days then
             "no commits on \(.repo.default_branch) for \($idle) days: GitHub disables scheduled workflows after 60"
           else empty end),
-          (if .local_clone.present | not then "no local clone at \(.local_clone.path)" else empty end),
-          (if .repo.delete_branch_on_merge == false then "merged branches are not deleted" else empty end)
-        ]
+          (if .repo.delete_branch_on_merge == false then "merged branches are not deleted" else empty end),
+          $notes[]
+        ],
+        hygiene_notes: $notes
       }
     | . + {findings: findings}
     | . + {tasks: tasks($r; $owner; $app), features: features($r; $owner; $app; $p)}

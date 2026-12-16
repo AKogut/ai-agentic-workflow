@@ -769,6 +769,9 @@ check "every gap is reported" \
    | ["no required status checks", "auto-merge is disabled", "no .github/dependabot.yml",
       "Dependabot alerts are disabled", "no commits on main for 50 days", "no local clone", "merged branches are not deleted"]
    | all(. as $gap | any($issues[]; startswith($gap)))'
+check "a missing clone is named without the path to it on this machine" \
+  'repo("beta") | .hygiene.local_clone == {path: "/tmp/beta", present: false}
+     and .hygiene_notes == ["no local clone of it (beta)"] and (.hygiene_issues | tostring | contains("/tmp/") | not)'
 check "idleness counts commits on the default branch, not pushes to other branches" \
   'repo("beta") | .hygiene.days_since_commit == 50'
 check "a repository that failed to collect keeps its error and nothing else" \
@@ -817,6 +820,18 @@ check "a file that is really missing is still reported" \
   'repo("beta") | any(.hygiene_issues[]; . == "no .github/dependabot.yml")'
 check "hygiene gaps are one finding, and a well-kept repository has none" \
   '(repo("beta") | any(.findings[]; .key == "hygiene")) and (repo("alpha") | all(.findings[]; .key != "hygiene"))'
+# alpha has no gap. Its clone is missing, or its alerts could not be read.
+only_notes="$(jq -c '(.repos[] | select(.name == "alpha")) |= (.local_clone = {path: "/Users/someone/dev/alpha", present: false} | .alerts = {status: "unavailable", items: []})' tests/fixtures/state.json |
+  KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a missing local clone or an unread alert list is in the report and the digest, and is no finding" \
+  'repo("alpha") | .hygiene_issues == ["Dependabot alerts could not be read", "no local clone of it (alpha)"]
+     and .hygiene_notes == .hygiene_issues and all(.findings[]; .key != "hygiene")' "$only_notes"
+check "the digest says so and stays yellow" \
+  '.[] | select(.name == "alpha") | .text | contains("**Hygiene:** Dependabot alerts could not be read; no local clone of it (alpha)")' \
+  "$(jq -c -f scripts/digest.jq <<<"$only_notes")"
+check "next to a real gap they stay out of the finding, so no path on this machine reaches an issue" \
+  '(repo("beta") | .findings[] | select(.key == "hygiene") | .facts.issues)
+     | length == 6 and all(.[]; startswith("no local clone") | not) and (tostring | contains("/tmp/") | not)'
 check "majors are grouped per npm scope and wait for the model" \
   'repo("delta") | .findings[] | select(.key == "major:@opentelemetry/*")
    | (.auto | not) and (.facts.prs | map(.number)) == [11, 12] and .slug == "major-at-opentelemetry"'
@@ -863,6 +878,16 @@ check "an issue that already reads right is left alone" \
   '.[] | select(.number == 9) | .action == "keep"' "$kept"
 check "an issue whose finding is gone is closed, saying why" \
   '.[] | select(.number == 8) | .action == "close" and (.comment | contains("no hygiene gaps are left"))' "$kept"
+# alpha without a gap again, with one of the settings the gaps come from unread.
+hygiene_kept() { # a jq change to alpha's raw state; what the plan does with the open hygiene issue
+  local d
+  d="$(jq "(.repos[] | select(.name == \"alpha\")) |= ($1)" tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+  signals="$d" plan alpha "$existing" '{}' | jq -c '[.[] | select(.number == 8) | .action]'
+}
+check "an open hygiene issue is kept while a setting it depends on could not be read" \
+  'map(.[]) == ["keep", "keep", "keep", "keep", "keep"]' \
+  "$({ hygiene_kept '.required_checks_unread = true'; hygiene_kept '.alerts = {status: "unavailable", items: []}'; hygiene_kept '.dependabot_config = null'
+    hygiene_kept '.repo.allow_auto_merge = null'; hygiene_kept '.repo.delete_branch_on_merge = null'; } | jq -cs .)"
 check "an issue without a kogut key is never touched" \
   'all(.[]; .number != 10)' "$kept"
 
