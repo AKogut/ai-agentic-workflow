@@ -91,13 +91,16 @@ kogut_wait_online() {
 
 # A fresh digest. GitHub works out mergeability when asked, so a first read can
 # say UNKNOWN. Arguments: the snapshot's path, then the repositories, if not all.
+# Fails when the collection does. It is called inside $(...), where bash drops
+# set -e, so each status is passed on by hand: an empty digest reads as nothing
+# to do, and auto-merge.sh would end as if it had looked.
 kogut_settled_digest() {
   local state="$1" digest
   shift
-  digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")"
+  digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")" || return 1
   if jq -e 'any(.repos[].dependabot_prs[]?; .mergeable == "UNKNOWN")' <<<"$digest" >/dev/null; then
     sleep 30
-    digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")"
+    digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")" || return 1
   fi
   printf '%s\n' "$digest"
 }
@@ -114,6 +117,32 @@ kogut_main_root() {
   fi
 }
 KOGUT_HOME="$(kogut_main_root)"
+
+# Links a worktree of kogut's own to the main working copy's .kogut, so a path
+# written relative to the worktree, such as .kogut/outbox/<repo>.md, is the one
+# the scripts read. Claude Code makes that link only in the worktrees that
+# `claude --worktree` creates (worktree.symlinkDirectories), not in the ones its
+# desktop app creates. A fix of this repository is a worktree of it too, under
+# .kogut/fixes/, and gets no link: it holds the fix and nothing else. Whatever
+# is there already is left alone, with a warning, and no failure here stops a
+# script.
+kogut_link_home() {
+  local link="$KOGUT_ROOT/.kogut" home="$KOGUT_HOME/.kogut"
+  [ ! "$KOGUT_ROOT" -ef "$KOGUT_HOME" ] || return 0
+  case "$KOGUT_ROOT/" in */.kogut/fixes/*) return 0 ;; esac
+  mkdir -p "$home" 2>/dev/null || true
+  [ ! "$link" -ef "$home" ] || return 0
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    echo "kogut: warning: $link is not a link to $home, which the scripts use: move what it holds there and remove it" >&2
+    return 0
+  fi
+  # With -n, a link that another script made in the meantime makes ln fail,
+  # rather than put a second link inside .kogut.
+  ln -sn "$home" "$link" 2>/dev/null || true
+  [ "$link" -ef "$home" ] ||
+    echo "kogut: warning: could not link $link to $home: the scripts do not see what is written there" >&2
+}
+kogut_link_home
 
 # Local clone of a configured repository. A path that starts with ~ is under the
 # home directory and one that starts with / is as written. Any other path is
@@ -148,8 +177,10 @@ kogut_default_branch() {
   branch="$(git -C "$dir" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
   branch="${branch#origin/}"
   if [ -z "$branch" ]; then
-    branch="$(kogut_read_env "$1" && gh repo view "$(kogut_owner)/$1" --json defaultBranchRef --jq .defaultBranchRef.name)"
+    branch="$(kogut_read_env "$1" && gh repo view "$(kogut_owner)/$1" --json defaultBranchRef --jq .defaultBranchRef.name)" ||
+      branch=""
   fi
+  [ -n "$branch" ] || die "the default branch of $1 could not be read"
   echo "$branch"
 }
 
@@ -244,6 +275,17 @@ kogut_no_closing_keywords() {
   [ -z "$hit" ] || die "$text uses a closing keyword: '${hit#"${hit%%[[:alpha:]]*}"}' would close that issue or PR when it merges. Write \"Refs #N\", or say it without the keyword"
 }
 
+# The paths a git command lists, one per line, as they are on disk. Without -z
+# git quotes a name that has anything outside ASCII in it and spells it in octal
+# (".claude/agents/\303\251.md"), and a rule that looks for a directory at the
+# start of a path, or for a file name at its end, then misses it. Arguments: the
+# worktree, then the git command, one that takes -z.
+kogut_paths() {
+  local worktree="$1"
+  shift
+  git -C "$worktree" "$@" -z | LC_ALL=C tr '\0' '\n'
+}
+
 # Stages everything in a fix's worktree and checks it. The change must not be
 # empty, and it may touch .github/workflows/ only when $2 is true: a workflow
 # on a branch runs with the repository's secrets before review, so the owner
@@ -251,25 +293,26 @@ kogut_no_closing_keywords() {
 # .claude/agents/ or .claude/workflows/: the first says what an agent may run
 # without asking, the second which tools each agent has, and the third which
 # agents start and how many at once, kogut's own included, so only the owner
-# changes them, by hand. Then the changed lines and the text ($3)
+# changes them, by hand, in whatever case they are spelled: macOS opens
+# .Claude/Settings.json as the same file. Then the changed lines and the text ($3)
 # are scanned with gitleaks. The change is measured from the worktree's HEAD, or
 # from $4 when a refresh merged the PR's base into the worktree: then it is what
 # the PR holds against that base, because the base's own changes are not the
 # fix's to answer for.
 kogut_stage() {
-  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed owned leftover
+  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed added owned leftover
   git -C "$worktree" add -A
-  changed="$(git -C "$worktree" diff --cached --name-only --no-renames "$from")"
+  changed="$(kogut_paths "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
-  owned="$(grep -E '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
+  owned="$(LC_ALL=C grep -Ei '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
   [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
   # A copy that a merge tool, patch or an editor leaves beside a file is never
   # part of a fix: flakemetry #584 shipped a 339-line apps/docs/guide/cli.md.orig
   # that way. Deleting one is allowed, since that is how such a copy goes away.
-  leftover="$(git -C "$worktree" diff --cached --name-only --no-renames --diff-filter=d "$from" |
-    grep -E '\.(orig|rej|bak)$' | head -n 1)" || true
+  added="$(kogut_paths "$worktree" diff --cached --name-only --no-renames --diff-filter=d "$from")"
+  leftover="$(LC_ALL=C grep -E '\.(orig|rej|bak)$' <<<"$added" | head -n 1)" || true
   [ -z "$leftover" ] || die "the fix adds $leftover, a copy a merge, a patch or an editor left behind: remove it"
-  if grep -q '^\.github/workflows/' <<<"$changed"; then
+  if LC_ALL=C grep -q '^\.github/workflows/' <<<"$changed"; then
     [ "$workflows" = true ] || die "the fix changes .github/workflows/: pass --workflows"
   else
     [ "$workflows" = false ] || die "the fix changes no workflow: drop --workflows"
@@ -333,10 +376,12 @@ kogut_api_commit() {
 # the App itself, which the owner agreed kogut may take on unasked; or an issue
 # labelled kogut-task whose latest such label the owner added. Prints
 # "finding" for a kogut issue, which keeps tracking its finding and closes on
-# its own, and "task" for any other.
+# its own, and "task" for any other. It is called inside $(...), where bash drops
+# set -e, and gh prints GitHub's error where the answer goes, so a read that
+# fails stops here rather than pass for an issue that is closed.
 kogut_task_check() {
   local full="$1" number="$2" issue actor
-  issue="$(gh api "repos/$full/issues/$number")"
+  issue="$(gh api "repos/$full/issues/$number")" || die "#$number could not be read: try again"
   [ "$(jq -r '.state' <<<"$issue")" = open ] || die "#$number is not open"
   jq -e '.pull_request == null' <<<"$issue" >/dev/null || die "#$number is a PR, not an issue"
   if jq -e --arg bot "$(kogut_app_bot)" '.user.login == $bot and any(.labels[]; .name == "kogut")
@@ -346,7 +391,8 @@ kogut_task_check() {
   fi
   jq -e 'any(.labels[]; .name == "kogut-task")' <<<"$issue" >/dev/null || die "#$number is not labelled kogut-task"
   actor="$(gh api "repos/$full/issues/$number/events?per_page=100" \
-    --jq '[.[] | select(.event == "labeled" and .label.name == "kogut-task")] | sort_by(.created_at) | last | .actor.login')"
+    --jq '[.[] | select(.event == "labeled" and .label.name == "kogut-task")] | sort_by(.created_at) | last | .actor.login')" ||
+    die "who labelled #$number could not be read: try again"
   [ "$actor" = "$(kogut_owner)" ] || die "#$number was labelled kogut-task by $actor, not by the owner"
   if jq -e '(.body // "") | contains("<!-- kogut-finding:")' <<<"$issue" >/dev/null; then echo finding; else echo task; fi
 }
@@ -358,18 +404,23 @@ kogut_feature_enabled() {
 
 # Where feature request $3 in $2 ($1 is owner/name) stands, on GitHub as it is
 # now, as feature.jq decides: the same rule the digest shows. Fails unless it is
-# an open issue. An approval is only as good as this answer, so nothing is cached.
+# an open issue. An approval is only as good as this answer, so nothing is
+# cached, and a read that fails stops here, as in kogut_task_check: with a page
+# of comments missing, the approval of an older plan would pass for the latest's.
 kogut_feature_state() {
   local full="$1" repo="$2" number="$3" issue events comments prs enabled=false
-  issue="$(gh api "repos/$full/issues/$number")"
+  issue="$(gh api "repos/$full/issues/$number")" || die "#$number could not be read: try again"
   [ "$(jq -r '.state' <<<"$issue")" = open ] || die "#$number is not open"
   jq -e '.pull_request == null' <<<"$issue" >/dev/null || die "#$number is a PR, not an issue"
-  events="$(gh api --paginate "repos/$full/issues/$number/events?per_page=100" --jq '.[]' | jq -s .)"
+  events="$(gh api --paginate "repos/$full/issues/$number/events?per_page=100" --jq '.[]' | jq -s .)" ||
+    die "who labelled #$number could not be read: try again"
   comments="$(gh api --paginate "repos/$full/issues/$number/comments?per_page=100" \
-    --jq '.[] | {author: {login: .user.login}, createdAt: .created_at, body}' | jq -s .)"
+    --jq '.[] | {author: {login: .user.login}, createdAt: .created_at, body}' | jq -s .)" ||
+    die "the comments on #$number could not be read: try again"
   # shellcheck disable=SC2016 # these are jq's variables
   prs="$(gh pr list -R "$full" --state open --author "app/$(kogut_app_slug)" --limit 50 --json number,body |
-    jq -c --arg n "$number" '[.[] | select((.body // "") | test("(?i)\\b(closes|fixes|resolves|refs) #\($n)\\b")) | .number]')"
+    jq -c --arg n "$number" '[.[] | select((.body // "") | test("(?i)\\b(closes|fixes|resolves|refs) #\($n)\\b")) | .number]')" ||
+    die "kogut's open PRs could not be read: try again"
   if kogut_feature_enabled "$repo"; then enabled=true; fi
   # shellcheck disable=SC2016 # these are jq's variables
   jq -n --argjson issue "$issue" --argjson events "$events" --argjson comments "$comments" '{
@@ -389,18 +440,30 @@ kogut_feature_state() {
 kogut_feature_size() {
   local worktree="$1" pr="${2:-}" from="${3:-HEAD}" stat lines files max_lines max_files
   [ -n "$pr" ] || pr='{}'
-  stat="$(git -C "$worktree" diff --cached --numstat --no-renames "$from")"
+  stat="$(kogut_paths "$worktree" diff --cached --numstat --no-renames "$from")"
   # shellcheck disable=SC2016 # these are jq's variables
   read -r lines files <<<"$(jq -Rrs --argjson pr "$pr" '
     def locked: test("(^|/)(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock)$");
     def count: if . == "-" then 0 else tonumber end;
-    [split("\n")[] | select(. != "") | split("\t") | {lines: ((.[0] | count) + (.[1] | count)), path: .[2]} | select(.path | locked | not)] as $staged
+    [split("\n")[] | select(. != "") | split("\t") | {lines: ((.[0] | count) + (.[1] | count)), path: (.[2:] | join("\t"))} | select(.path | locked | not)] as $staged
     | [($pr.files // [])[] | select(.path | locked | not) | {lines: (.additions + .deletions), path}] as $held
     | "\([$staged[].lines, $held[].lines] | add // 0) \([$staged[].path, $held[].path] | unique | length)"' <<<"$stat")"
   max_lines="$(jq -r '.policy.feature.max_lines // 0' "$KOGUT_CONFIG")"
   max_files="$(jq -r '.policy.feature.max_files // 0' "$KOGUT_CONFIG")"
   [ "$lines" -le "$max_lines" ] || die "this feature changes $lines lines, and the limit is $max_lines: split it"
   [ "$files" -le "$max_files" ] || die "this feature changes $files files, and the limit is $max_files: split it"
+}
+
+# What the owner said on a PR, from gh's JSON with reviews and comments: each
+# comment, and each review but an approval, as {what, at}, oldest first, the ones
+# signals.jq counts as feedback. A review the owner has not submitted yet has no
+# date and is left out. Fails when the JSON carries neither list, so a read
+# without them cannot pass for an owner who said nothing.
+kogut_owner_words() {
+  jq -c --arg owner "$(kogut_owner)" '[
+      (.comments[] | select(.author.login == $owner) | {what: "a comment", at: .createdAt}),
+      (.reviews[] | select(.author.login == $owner and .state != "APPROVED") | {what: "a review (\(.state))", at: .submittedAt})]
+    | map(select(.at != null)) | sort_by(.at)' <<<"$1"
 }
 
 # The fixes in progress in a repository, one slug per line: a worktree exists from
@@ -465,7 +528,8 @@ kogut_app_jwt() {
   now="$(date +%s)"
   header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
   claims="$(printf '{"iat":%d,"exp":%d,"iss":%d}' "$((now - 60))" "$((now + 540))" "$id" | b64url)"
-  signature="$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -sign "$key" -binary | b64url)"
+  signature="$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -sign "$key" -binary | b64url)" ||
+    die "openssl could not sign with the App's private key: $key"
   echo "$header.$claims.$signature"
 }
 

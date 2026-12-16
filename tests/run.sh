@@ -573,7 +573,9 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # PR #9 is open on kogut/xcode. gh serves the workflow file from RW_FILE, or
 # fails as RW_READ says, and keeps the body of a dispatch. With RW_SNAPSHOT the
 # collection is that snapshot instead, as signals.jq judges it, and gh lists
-# RW_RUNS as a workflow's runs on a PR's head.
+# RW_RUNS as a workflow's runs on a PR's head. RW_COOLDOWN is the cooldown of
+# PR #9, and RW_TIP the commit its branch is on by the time of the dispatch, or
+# "fail" for a tip GitHub does not give.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
 cp -R scripts kogut.config.json "$rw_dir/"
@@ -593,7 +595,8 @@ echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "defa
   "workflows_disabled": [],
   "dependabot_prs": [{"number": 5, "branch": "dependabot/npm_and_yarn/x", "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "checks": "red", "command": null, "retry": null, "timeline_unread": true, "in_cooldown": false}],
-  "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in_cooldown": false}]}]}'
+  "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "needs": "review",
+    "cooldown": '"${RW_COOLDOWN:-null}"'}]}]}'
 EOF
 cat >"$rw_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -607,6 +610,9 @@ case "$*" in
     cat "$RW_FILE" ;;
   *"/pulls/"*"/files"*) echo app/package.json ;;
   *"/runs?head_sha="*) echo "${RW_RUNS:-[]}" ;;
+  *"/git/ref/heads/kogut/xcode"*)
+    [ "${RW_TIP:-}" != fail ] || { echo '{"message": "Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    echo "${RW_TIP:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
   *"/rerun-failed-jobs"*) ;;
   *"/dispatches"*) cat >"$RW_DIR/body" ;;
   *) echo "gh: unexpected $*" >&2; exit 1 ;;
@@ -690,6 +696,26 @@ check "on a PR's branch the file is read there, and the dispatch goes there" \
   '.status == 0 and (.body | fromjson) == {ref: "kogut/xcode", inputs: {runner: "macos-26"}}
    and (.gh | contains("contents/.github/workflows/ios.yml?ref=kogut/xcode"))' \
   "$(rw_run choice.yml dispatch --pr 9 --input runner=macos-26)"
+check "the tip of the PR's branch is the last thing read before the dispatch" \
+  '.status == 0 and ([.gh | split("\n")[] | select(. != "")][-2:]
+     | (.[0] | contains("/git/ref/heads/kogut/xcode")) and (.[1] | contains("/dispatches")))' \
+  "$(rw_run choice.yml dispatch --pr 9)"
+rw_moved=cccccccccccccccccccccccccccccccccccccccc
+for dry in '' ' --dry-run'; do
+  # shellcheck disable=SC2086 # the flag is split on purpose
+  check "a branch that moved since it was judged is not started: dispatch --pr$dry" \
+    "$refused"' and (.out | contains("#9: kogut/xcode moved from aaaaaaa to ccccccc since it was judged: nothing was started, run this again"))' \
+    "$(RW_TIP=$rw_moved rw_run choice.yml dispatch --pr 9$dry)"
+done
+check "nor is one whose tip could not be read" \
+  "$refused"' and (.out | contains("#9: the tip of kogut/xcode could not be read: nothing was started, try again"))' \
+  "$(RW_TIP=fail rw_run choice.yml dispatch --pr 9)"
+check "a kogut PR in the cooldown on what it locks is not started, and the refusal says until when" \
+  "$refused"' and (.out | contains("#9 is still in the cooldown on what it locks (until 2026-12-20T10:00:00Z; not dated: vite@8.0.0 was not read): a run on its branch has the repository'"'"'s secrets"))' \
+  "$(RW_COOLDOWN='{"held": true, "until": "2026-12-20T10:00:00Z", "unread": ["vite@8.0.0 was not read"]}' rw_run choice.yml dispatch --pr 9)"
+check "one whose cooldown is over is" \
+  '.status == 0 and (.body | fromjson) == {ref: "kogut/xcode"}' \
+  "$(RW_COOLDOWN='{"held": false, "until": null, "unread": []}' rw_run choice.yml dispatch --pr 9)"
 check "without inputs the body carries only the ref, and the default branch's file is not read" \
   '.status == 0 and (.body | fromjson) == {ref: "main"} and (.gh | contains("/contents/") | not)' \
   "$(rw_run choice.yml dispatch)"
@@ -824,6 +850,60 @@ for form in \
     "$(inputs_of "$wd
 ${form%|*}" | jq -c --arg why "${form##*|}" '. + {why: $why}')"
 done
+
+echo
+echo "dependabot-command.sh: what GitHub answers"
+# dependabot-command.sh in a copy, where the rules call for a rebase of PR #3.
+# gh answers the comment as DC_POST says and the reactions as DC_SEEN says, with
+# GitHub's error on stdout when it fails, as gh prints it, and no wait is real.
+dc_dir="$(mktemp -d)"
+mkdir "$dc_dir/bin"
+cp -R scripts kogut.config.json "$dc_dir/"
+cat >"$dc_dir/scripts/collect.sh" <<'EOF'
+#!/usr/bin/env bash
+echo '{"repos": [{"name": "flakemetry", "error": null, "dependabot_prs": [{"number": 3, "title": "bump x",
+  "command": {"name": "rebase", "reason": "behind"}}]}]}'
+EOF
+cat >"$dc_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+refuse() { echo '{"message": "Resource not accessible", "status": "403"}'; echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1; }
+case "$*" in
+  "api user "*) jq -r .owner "$DC_DIR/kogut.config.json" ;;
+  *"-X POST repos/"*"/issues/3/comments "*)
+    case "${DC_POST:-ok}" in
+      refused) refuse ;;
+      odd) echo 'null null' ;;
+      *) echo "77 https://github.test/c/77" ;;
+    esac ;;
+  *"/issues/comments/77/reactions "*)
+    echo read >>"$DC_DIR/reads"
+    [ "$(wc -l <"$DC_DIR/reads")" -gt "${DC_FAILS:-0}" ] || refuse
+    echo 1 ;;
+  *) echo "gh: unexpected $*" >&2; exit 1 ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\n' >"$dc_dir/bin/sleep"
+chmod +x "$dc_dir/bin/gh" "$dc_dir/bin/sleep" "$dc_dir/scripts/collect.sh"
+dc_run() { # the status and output of the command in the copy, as JSON
+  local status=0 out
+  rm -f "$dc_dir/reads"
+  out="$(env -u GH_TOKEN DC_DIR="$dc_dir" KOGUT_HOLD_FILE=/nonexistent PATH="$dc_dir/bin:$PATH" \
+    "$dc_dir/scripts/dependabot-command.sh" flakemetry 3 rebase 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
+}
+check "a comment that went out is named, with Dependabot's thumbs-up" \
+  '.status == 0 and (.out | contains("asked: @dependabot rebase on flakemetry #3") and contains("https://github.test/c/77")
+     and contains("Dependabot acknowledged the command"))' "$(dc_run)"
+check "a comment GitHub refused is reported as not posted, never as asked" \
+  '.status == 1 and (.out | contains("flakemetry #3: the comment was not posted") and (contains("asked:") | not))' \
+  "$(DC_POST=refused dc_run)"
+check "an answer without a numeric id is no comment" \
+  '.status == 1 and (.out | contains("flakemetry #3: GitHub'"'"'s answer names no comment") and (contains("asked:") | not))' \
+  "$(DC_POST=odd dc_run)"
+check "a read of the thumbs-up that fails is tried again, since the command is out" \
+  '.status == 0 and (.out | contains("asked: @dependabot rebase") and contains("Dependabot acknowledged the command"))' \
+  "$(DC_FAILS=1 dc_run)"
+rm -rf "$dc_dir"
 
 echo
 echo "hygiene"
@@ -1925,6 +2005,12 @@ mkdir -p "$size_dir/app"
 seq 1 5000 >"$size_dir/app/pnpm-lock.yaml"
 git -C "$size_dir" add -A
 check "a lockfile does not count" '. == "fits\n"' "$(size_of)"
+# A name outside ASCII, which git quotes unless it is asked not to.
+accented=$'caf\303\251'
+mkdir "$size_dir/$accented"
+seq 1 5000 >"$size_dir/$accented/package-lock.json"
+git -C "$size_dir" add -A
+check "nor does one in a directory git would quote" '. == "fits\n"' "$(size_of)"
 seq 1 1600 >"$size_dir/small.txt"
 git -C "$size_dir" add -A
 check "too many lines are refused" 'contains("changes 1600 lines") and contains("split it")' "$(size_of)"
@@ -1933,6 +2019,54 @@ for i in $(seq 1 31); do echo x >"$size_dir/f$i.txt"; done
 git -C "$size_dir" add -A
 check "too many files are refused" 'contains("changes 32 files")' "$(size_of)"
 rm -rf "$size_dir"
+
+# What lib.sh asks GitHub about an issue, with the reads that match RD_FAIL
+# failing as gh fails: GitHub's error on stdout, after a first page of comments.
+# The helpers are called as the scripts call them, inside $(...).
+rd_dir="$(mktemp -d)"
+mkdir "$rd_dir/bin"
+cat >"$rd_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"/comments?"*) echo '{"author": {"login": "kogut-agent[bot]"}, "createdAt": "2026-11-01T10:00:00Z", "body": "the first plan"}' ;;
+esac
+# shellcheck disable=SC2254 # RD_FAIL is a pattern
+case "$*" in
+  $RD_FAIL) echo '{"message": "Server Error", "status": "502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+esac
+case "$*" in
+  "api repos/"*"/issues/4") echo '{"state": "open", "labels": [{"name": "kogut-task"}, {"name": "kogut-feature"}], "user": {"login": "x"}, "body": ""}' ;;
+  "pr list "*) echo '[]' ;;
+esac
+EOF
+chmod +x "$rd_dir/bin/gh"
+jq '.repos = [{name: "flakemetry", path: "/nonexistent"}]' kogut.config.json >"$rd_dir/config.json"
+read_of() { # the pattern of the read that fails, then the helper and its arguments
+  RD_FAIL="$1" RD_CONFIG="$rd_dir/config.json" PATH="$rd_dir/bin:$PATH" bash -c 'set -euo pipefail
+    source scripts/lib.sh; KOGUT_CONFIG="$RD_CONFIG"; got="$("$@")"; echo "went on: $got"' _ "${@:2}" 2>&1 | jq -Rs .
+}
+check "an issue GitHub did not give is not taken for a closed one" \
+  'contains("#4 could not be read: try again") and (contains("is not open") or contains("went on") | not)' \
+  "$(read_of '*/issues/4' kogut_task_check o/flakemetry 4)"
+check "nor are its events taken for a label somebody else added" \
+  'contains("who labelled #4 could not be read: try again") and (contains("not by the owner") or contains("went on") | not)' \
+  "$(read_of '*/events?*' kogut_task_check o/flakemetry 4)"
+check "a feature request GitHub did not give is not taken for a closed one" \
+  'contains("#4 could not be read: try again") and (contains("is not open") or contains("went on") | not)' \
+  "$(read_of '*/issues/4' kogut_feature_state o/flakemetry flakemetry 4)"
+check "and its state is not told from part of its comments" \
+  'contains("the comments on #4 could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of '*/comments?*' kogut_feature_state o/flakemetry flakemetry 4)"
+check "nor without its events" \
+  'contains("who labelled #4 could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of '*/events?*' kogut_feature_state o/flakemetry flakemetry 4)"
+check "nor without the PRs that may build it already" \
+  'contains("open PRs could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of 'pr list *' kogut_feature_state o/flakemetry flakemetry 4)"
+check "a default branch nobody could tell stops the script, and is not an empty name" \
+  'contains("the default branch of flakemetry could not be read") and (contains("went on") | not)' \
+  "$(read_of 'repo view *' kogut_default_branch flakemetry)"
+rm -rf "$rd_dir"
 
 echo
 echo "agents: the plan"
@@ -2863,6 +2997,26 @@ echo x >"$stage_dir/repo/app/.claude/workflows/kogut-agents.js"
 check "and one that adds a workflow, which says which agents start" \
   'contains("the fix changes app/.claude/workflows/kogut-agents.js")' "$(staged)"
 unstage
+# git quotes a name outside ASCII unless it is asked not to, and the rules above
+# then miss it.
+mkdir -p "$stage_dir/repo/.claude/agents"
+echo x >"$stage_dir/repo/.claude/agents/$accented.md"
+check "an agent whose name git would quote is refused like any other" \
+  'contains("the fix changes .claude/agents/'"$accented"'.md")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/.github/workflows"
+echo x >"$stage_dir/repo/.github/workflows/$accented.yml"
+check "so is a workflow file without --workflows" \
+  'contains("the fix changes .github/workflows/: pass --workflows")' "$(staged)"
+unstage
+echo x >"$stage_dir/repo/$accented.orig"
+check "and a leftover copy" 'contains("the fix adds '"$accented"'.orig")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/other/.Claude"
+echo '{}' >"$stage_dir/repo/other/.Claude/Settings.json"
+check "settings in another case are the same file on macOS, and are refused" \
+  'contains("the fix changes other/.Claude/Settings.json")' "$(staged)"
+unstage
 mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
 echo x >"$stage_dir/repo/scripts/signals.jq"
@@ -3032,6 +3186,54 @@ check "issues.sh skips it, saying why, and goes on to the next" \
 check "issues.sh still stops on a token refused for another reason" \
   '.status == 1 and (.out | contains("GitHub refused an installation token for flakemetry")) and (.out | contains("flakemetry: skipped") | not)' \
   "$(REFUSE=flakemetry self_run "$self_dir/scripts/issues.sh" flakemetry)"
+
+# digest-schedule.sh run, with a launchctl that knows the job only when LC_JOB
+# is set. Neither the copy's own state nor launchd is touched when it does not.
+cat >"$self_dir/bin/launchctl" <<'EOF'
+#!/usr/bin/env bash
+echo "launchctl $*" >>"$GH_LOG"
+[ -n "${LC_JOB:-}" ] || { echo "Could not find service" >&2; exit 113; }
+EOF
+chmod +x "$self_dir/bin/launchctl"
+rm -f "$self_dir/.kogut/daily-run-now"
+schedule_run() { # digest-schedule.sh run, and whether it left a run for the next start
+  local out
+  out="$(self_run "$self_dir/scripts/digest-schedule.sh" run)"
+  jq -c --arg asked "$([ -e "$self_dir/.kogut/daily-run-now" ] && echo there || echo none)" '. + {$asked}' <<<"$out"
+}
+check "a run by launchd of a job that is not installed names the script to run instead" \
+  '.status == 1 and (.out | contains("the daily job is not installed") and contains("./scripts/daily.sh"))
+   and (.gh | contains("kickstart") | not) and .asked == "none"' "$(schedule_run)"
+check "an installed job is started" \
+  '.status == 0 and (.gh | contains("launchctl kickstart ")) and .asked == "there"' "$(LC_JOB=1 schedule_run)"
+rm -f "$self_dir/.kogut/daily-run-now"
+
+# The collection fails as a whole, at once or, with SECOND set, on the read again
+# that a PR of unknown mergeability asks for. No wait is real.
+cat >"$self_dir/scripts/collect.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${SECOND:-}" ] && [ ! -e "$SECOND" ]; then
+  touch "$SECOND"
+  echo '{"repos": [{"name": "flakemetry", "error": null, "dependabot_prs": [{"number": 1, "mergeable": "UNKNOWN"}]}]}'
+  exit 0
+fi
+echo "kogut: the collection broke" >&2
+exit 5
+EOF
+printf '#!/usr/bin/env bash\n' >"$self_dir/bin/sleep"
+chmod +x "$self_dir/bin/sleep"
+check "a collection that fails fails the merges, and does not pass for a day with nothing to merge" \
+  '.status == 1 and (.out | contains("the collection broke") and contains("the collection failed, so nothing merged"))' \
+  "$(self_run "$self_dir/scripts/auto-merge.sh")"
+check "so does one that fails on the second read" \
+  '.status == 1 and (.out | contains("the collection failed, so nothing merged"))' \
+  "$(SECOND="$self_dir/second" self_run "$self_dir/scripts/auto-merge.sh")"
+check "and it fails the digest, which posts nothing" \
+  '.status == 1 and (.out | contains("the collection failed; no digest was posted")) and .curl == ""' \
+  "$(self_run "$self_dir/scripts/digest.sh")"
+check "and the daily job, which says both" \
+  '.status == 1 and (.out | contains("so nothing merged") and contains("no digest was posted"))' \
+  "$(self_run "$self_dir/scripts/daily.sh")"
 rm -rf "$self_dir"
 
 echo
@@ -3834,7 +4036,8 @@ lc_check "and the summary does not hand it to the owner" \
 
 # fix-start.sh --refresh and update-fix-pr.sh, against a repository of the test's
 # own and a gh that keeps GitHub's side of it: PR #7 from kogut/vite into main,
-# and the Git database API, which builds real objects in the test's origin.
+# and the Git database API, which builds real objects in the test's origin. What
+# was said on the PR is in the file said, and RF_COMPARE=fail fails a comparison.
 rf_dir="$(mktemp -d)"
 rf_git() { git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false "$@"; }
 rf_o() { git --git-dir="$rf_dir/origin.git" "$@"; }
@@ -3895,9 +4098,10 @@ out() { if [ -n "$filter" ]; then jq -r "$filter" <<<"$1"; else printf '%s\n' "$
 if [ "$1" = pr ]; then
   head="$(g rev-parse refs/heads/kogut/vite)"
   # The PR's commits are the ones on its branch that main does not have.
-  out "$(jq -n --arg h "$head" --argjson n "$(g rev-list --count --first-parent "refs/heads/main..$head")" \
+  out "$(jq -n --arg h "$head" --argjson n "$(g rev-list --count --first-parent "refs/heads/main..$head")" --slurpfile said "$RF_SAID" \
     '{state: "OPEN", author: {login: "app/kogut-agent"}, headRefName: "kogut/vite", headRefOid: $h, baseRefName: "main",
       url: "https://github.test/flakemetry/pull/7", body: "", files: [],
+      comments: ($said[0].comments // []), reviews: ($said[0].reviews // []),
       commits: [range($n) | {authors: [{login: "kogut-agent[bot]"}]}]}')"
   exit 0
 fi
@@ -3905,6 +4109,7 @@ body=""
 [ "$input" = false ] || body="$(cat)"
 case "$method $path" in
   "GET repos/"*"/compare/"*)
+    [ "${RF_COMPARE:-}" != fail ] || { echo '{"message": "Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
     spec="${path##*/compare/}"
     base="${spec%%...*}" branch="${spec##*...}"
     if [ "$(g rev-parse "refs/heads/$branch")" = "$base" ]; then out '{"status": "identical"}'
@@ -3939,9 +4144,10 @@ case "$method $path" in
 esac
 EOF
 chmod +x "$rf_dir/kogut/bin/gh"
+echo '{}' >"$rf_dir/said"
 rf_run() { # the status and output of one call in the copy, as JSON
   local status=0 out
-  out="$(env -u GH_TOKEN RF_ORIGIN="$rf_dir/origin.git" RF_LOG="$rf_dir/gh.log" RF_COMMENT="$rf_dir/comment" \
+  out="$(env -u GH_TOKEN RF_ORIGIN="$rf_dir/origin.git" RF_LOG="$rf_dir/gh.log" RF_COMMENT="$rf_dir/comment" RF_SAID="$rf_dir/said" \
     KOGUT_HOLD_FILE=/nonexistent PATH="$rf_dir/kogut/bin:$PATH" "$rf_dir/kogut/scripts/$1" "${@:2}" 2>&1)" || status=$?
   jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
 }
@@ -3954,7 +4160,7 @@ check "a refresh merges the base into the worktree, takes its lockfile and names
   "$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
 check "nothing is committed, and the marker pins the head and the commit of the base" \
   '.head == "'"$rf_pr"'" and .lock == "lock: 2" and .notes == "notes, edited on main"
-     and .marker == {number: 7, head: "'"$rf_pr"'", base: "'"$rf_base"'", base_branch: "main", conflicts: ["app.txt"], lockfiles: ["pnpm-lock.yaml"]}' \
+     and .marker == {number: 7, head: "'"$rf_pr"'", owner_spoke: "", base: "'"$rf_base"'", base_branch: "main", conflicts: ["app.txt"], lockfiles: ["pnpm-lock.yaml"]}' \
   "$(jq -n --arg head "$(git -C "$rf_wt" rev-parse HEAD)" --arg lock "$(cat "$rf_wt/pnpm-lock.yaml")" \
     --arg notes "$(cat "$rf_wt/notes.md")" --slurpfile marker "$rf_wt.pr" '{$head, $lock, $notes, marker: $marker[0]}')"
 printf 'build: merge main and write the lockfile again\n\nmain moved on, so this takes it in.\n' >"$rf_wt.md"
@@ -3977,6 +4183,10 @@ check "a second parent that is not on the base branch is refused, and the branch
   '.status != 0 and (.out | contains("'"${rf_other:0:7}"' is not on main; start again")) and .branch == "'"$rf_pr"'"' \
   "$(jq -c --arg b "$(rf_o rev-parse refs/heads/kogut/vite)" '. + {branch: $b}' <<<"$rf_refused")"
 cp "$rf_dir/marker" "$rf_wt.pr"
+check "a comparison GitHub did not answer says so, and does not call the base a stranger" \
+  '.status != 0 and (.out | contains("could not compare '"${rf_base:0:7}"' with main on GitHub: nothing was sent, try again")
+     and (contains("is not on main") | not))' \
+  "$(RF_COMPARE=fail rf_run update-fix-pr.sh flakemetry vite --dry-run)"
 check "the owner is shown what the PR holds against the base, not what the base brought in" \
   '.status == 0 and (.out | contains("follow-up 1 of 3 on https://github.test/flakemetry/pull/7")
      and contains("refresh: a merge of main at '"${rf_base:0:7}"'; the files below are all the PR holds against it")
@@ -4011,10 +4221,59 @@ rf_again="$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
 check "a PR that holds the base already has nothing to refresh, and no worktree is left" \
   '.status != 0 and (.out | contains("#7 already holds main at '"${rf_base:0:7}"': there is nothing to refresh")) and .worktree == "gone"' \
   "$(jq -c --arg w "$([ -e "$rf_wt" ] && echo there || echo gone)" '. + {worktree: $w}' <<<"$rf_again")"
-# A plain follow-up is still one commit on top of the head.
+# A plain follow-up is still one commit on top of the head. The owner asked for
+# it before it starts, and what the owner writes after that stops it.
+rf_owner="$(jq -r .owner kogut.config.json)"
+rf_say() { # what is on the PR besides that request: a jq object with comments and reviews
+  local more="${1:-}"
+  [ -n "$more" ] || more='{}'
+  jq -n --arg owner "$rf_owner" "($more)"' as $more
+    | {comments: ([{author: {login: $owner}, createdAt: "2026-12-01T10:00:00Z", body: "add the fourth line"}] + ($more.comments // [])),
+       reviews: ($more.reviews // [])}' >"$rf_dir/said"
+}
+rf_say
 rf_run fix-start.sh flakemetry --pr 7 >/dev/null
+check "a follow-up records when the owner last spoke, by GitHub's date" \
+  '.owner_spoke == "2026-12-01T10:00:00Z"' "$(cat "$rf_wt.pr")"
 printf 'one\nTWO\nthree\nfour\n' >"$rf_wt/app.txt"
 printf 'fix: add the fourth line\n\nThe fourth line was missing.\n' >"$rf_wt.md"
+check "what the owner had said by then is what it answers" \
+  '.status == 0 and (.out | contains("not pushed: --dry-run"))' "$(rf_run update-fix-pr.sh flakemetry vite --dry-run)"
+rf_stopped='.status != 0 and .branch == "'"$rf_new"'" and (.log | test(" -X (POST|PATCH) ") | not)
+  and (.out | contains("Read it (./scripts/pr-feedback.sh flakemetry 7) and start again: ./scripts/fix-start.sh flakemetry vite --discard, then ./scripts/fix-start.sh flakemetry --pr 7"))'
+rf_try() { # update-fix-pr.sh with these flags, then where the branch is and what gh was asked
+  local got
+  : >"$rf_dir/gh.log"
+  got="$(rf_run update-fix-pr.sh flakemetry vite "$@")"
+  jq -c --arg branch "$(rf_o rev-parse refs/heads/kogut/vite)" --rawfile log "$rf_dir/gh.log" '. + {$branch, $log}' <<<"$got"
+}
+rf_say '{comments: [{author: {login: $owner}, createdAt: "2026-12-01T10:05:00Z", body: "and a fifth"}]}'
+for flags in '' '--dry-run'; do
+  # shellcheck disable=SC2086 # no flag is no argument
+  check "a comment the owner wrote after the start stops the push, and is named${flags:+: $flags}" \
+    "$rf_stopped"' and (.out | contains("the owner wrote on #7 after this worktree started: a comment at 2026-12-01T10:05:00Z."))' \
+    "$(rf_try $flags)"
+done
+rf_say '{reviews: [{author: {login: $owner}, submittedAt: "2026-12-01T10:06:00Z", state: "CHANGES_REQUESTED", body: ""}]}'
+check "so does a review that asks for changes" \
+  "$rf_stopped"' and (.out | contains("a review (CHANGES_REQUESTED) at 2026-12-01T10:06:00Z."))' "$(rf_try)"
+printf 'one\nTWO\nthree\n' >"$rf_wt/app.txt"
+for flags in '--comment-only' '--comment-only --dry-run'; do
+  # shellcheck disable=SC2086 # the flags are split on purpose
+  check "and neither goes past with only a comment: $flags" "$rf_stopped" "$(rf_try $flags)"
+done
+printf 'one\nTWO\nthree\nfour\n' >"$rf_wt/app.txt"
+rf_say '{comments: [{author: {login: "somebody"}, createdAt: "2026-12-01T10:07:00Z", body: "nice"}],
+  reviews: [{author: {login: $owner}, submittedAt: "2026-12-01T10:07:00Z", state: "APPROVED", body: ""},
+    {author: {login: $owner}, submittedAt: null, state: "PENDING", body: "not sent yet"}]}'
+check "an approval, a review not sent yet and somebody else's comment stop nothing" \
+  '.status == 0 and (.out | contains("not pushed: --dry-run"))' "$(rf_try --dry-run)"
+cp "$rf_wt.pr" "$rf_dir/marker"
+jq 'del(.owner_spoke)' "$rf_dir/marker" >"$rf_wt.pr"
+check "a worktree that does not say when the owner last spoke has to start again" \
+  '.status != 0 and .log == "" and (.out | contains("fix flakemetry/vite does not say when the owner last spoke on #7")
+     and contains("start again: ./scripts/fix-start.sh flakemetry vite --discard"))' "$(rf_try --dry-run)"
+cp "$rf_dir/marker" "$rf_wt.pr"
 rf_plain="$(rf_run update-fix-pr.sh flakemetry vite)"
 check "a follow-up without a refresh is one commit on top of the head, measured from it" \
   '.status == 0 and (.out | contains("follow-up 2 of 3, as kogut-agent[bot])")) and .parents == .head + " '"$rf_new"'"
@@ -4030,6 +4289,30 @@ rf_empty="$(rf_run update-fix-pr.sh flakemetry vite)"
 check "a refresh that would leave the PR empty is not pushed" \
   '.status != 0 and (.out | contains("nothing of #7 is left once main is merged in")) and .branch == .before' \
   "$(jq -c --arg branch "$(rf_o rev-parse refs/heads/kogut/vite)" --arg before "$(jq -r .head "$rf_wt.pr")" '. + {$branch, $before}' <<<"$rf_empty")"
+# Both sides add the same two files in a directory whose name git would quote.
+rf_run fix-start.sh flakemetry vite --discard >/dev/null
+(
+  cd "$rf_dir/clone"
+  rf_git fetch -q origin
+  for side in main kogut/vite; do
+    rf_git checkout -q -B "$side" "origin/$side"
+    mkdir "$accented"
+    printf 'lock: %s\n' "$side" >"$accented/pnpm-lock.yaml"
+    printf 'as on %s\n' "$side" >"$accented/notes.md"
+    rf_git add -A
+    rf_git commit -qm "notes on $side"
+    rf_git push -q origin "HEAD:refs/heads/$side"
+  done
+  rf_git push -q origin HEAD:refs/pull/7/head
+) >/dev/null 2>&1
+check "a lockfile and a file in conflict are told apart by name there too" \
+  '.status == 0 and (.out | contains("lockfile: '"$accented"'/pnpm-lock.yaml is now as on main")
+     and contains("in conflict: '"$accented"'/notes.md (resolve it in the worktree)"))' \
+  "$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
+printf 'chore: merge main\n\nmain moved on.\n' >"$rf_wt.md"
+check "and one left in conflict there is not pushed" \
+  '.status != 0 and (.out | contains("'"$accented"'/notes.md still has conflict markers: resolve it first"))' \
+  "$(rf_run update-fix-pr.sh flakemetry vite --dry-run)"
 rm -rf "$rf_dir"
 
 echo
@@ -4131,9 +4414,37 @@ printf 'DISCORD_WEBHOOK_RESTFUL_BOOKER_API_TESTING=y\n' >"$wt_dir/.env"
 check "and notify.sh reads only the main working copy's .env, never one in the worktree" '. == "flakemetry\n"' \
   "$(bash -c 'cd "$1" && ./scripts/notify.sh --channels 2>&1' _ "$wt_dir" | jq -Rs .)"
 rm "$wt_dir/.env"
-ln -s "$home_dir/main/.kogut" "$wt_dir/.kogut"
+# Nothing but the scripts above ran in this worktree, so the link is lib.sh's own.
+link_of() { # sourcing lib.sh in a worktree: its status, what it says and what .kogut is there
+  local status=0 out link="$1/.kogut" is=missing
+  out="$(home_of "$1" 2>&1)" || status=$?
+  if [ -L "$link" ]; then is="a link to $(readlink "$link")"; elif [ -e "$link" ]; then is="left as it was"; fi
+  jq -cn --argjson status "$status" --arg out "$out" --arg is "$is" '{$status, $out, $is}'
+}
+check "a worktree gets its link to .kogut from the first script that runs there, with nothing to say" \
+  '. == {status: 0, out: "'"$home_dir"'/main", is: "a link to '"$home_dir"'/main/.kogut"}' "$(link_of "$wt_dir")"
+check "and a later one puts no second link inside it" '. == ["fixes"]' \
+  "$(find "$home_dir/main/.kogut" -mindepth 1 -maxdepth 1 -exec basename {} \; | jq -R . | jq -s .)"
 check "the link to .kogut in a worktree, and the worktree itself, stay out of git" '. == ""' \
   "$({ git -C "$wt_dir" status --porcelain; git -C "$home_dir/main" status --porcelain; } | jq -Rs .)"
+check "the main working copy's own .kogut is no link" '.status == 0 and .is == "left as it was"' "$(link_of "$home_dir/main")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.kogut/fixes/ai-agentic-workflow/a-fix"
+check "a fix of this repository is a worktree of it too, and gets none" \
+  '.status == 0 and .is == "missing" and .out == "'"$home_dir"'/main"' \
+  "$(link_of "$home_dir/main/.kogut/fixes/ai-agentic-workflow/a-fix")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/real"
+mkdir "$home_dir/main/.claude/worktrees/real/.kogut"
+check "a directory that is there already stays, with a warning that the scripts look elsewhere" \
+  '.status == 0 and .is == "left as it was"
+   and (.out | contains("kogut: warning: '"$home_dir"'/main/.claude/worktrees/real/.kogut is not a link to '"$home_dir"'/main/.kogut, which the scripts use"))' \
+  "$(link_of "$home_dir/main/.claude/worktrees/real")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/stuck"
+mkdir "$home_dir/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$home_dir/bin/ln"
+chmod +x "$home_dir/bin/ln"
+check "a link that cannot be made is a warning, and the script goes on" \
+  '.status == 0 and .is == "missing" and (.out | contains("kogut: warning: could not link") and endswith("/main"))' \
+  "$(PATH="$home_dir/bin:$PATH" link_of "$home_dir/main/.claude/worktrees/stuck")"
 rm -rf "$home_dir"
 check "every Claude worktree links .kogut, so the model and the scripts use one place" \
   '.worktree.symlinkDirectories == [".kogut"]' "$(cat .claude/settings.json)"
@@ -4231,6 +4542,11 @@ check "a token carries the permissions named, for one repository" \
   '.status == 0 and .out == "test-token"
      and (.log | contains("{\"repositories\":[\"flakemetry\"],\"permissions\":{\"issues\":\"write\"}}"))' \
   "$(at_run flakemetry '{"issues":"write"}')"
+echo 'not a key' >"$at_dir/not-a-key"
+check "a key openssl cannot sign with stops there, rather than give a token without a signature" \
+  'contains("openssl could not sign") and (contains("went on") | not)' \
+  "$(KOGUT_APP_KEY="$at_dir/not-a-key" bash -c 'set -euo pipefail
+    source scripts/lib.sh; jwt="$(kogut_app_jwt)" || exit 1; echo "went on: ${#jwt}"' 2>&1 | jq -Rs .)"
 check "every script names the permissions its token needs" \
   '. == ""' "$({ grep -nE 'kogut_app_token "\$[a-z_]+"[[:space:]]*(2>[^)]*)?\)' scripts/*.sh || true; } | jq -Rs .)"
 rm -rf "$at_dir"
@@ -4428,6 +4744,21 @@ fl_start yarnrc
 echo 'nodeLinker: pnp' >"$fl_dir/.kogut/fixes/restful-booker-api-testing/yarnrc/.yarnrc.yml"
 check "a changed .yarnrc.yml is refused" \
   '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run yarnrc)"
+# No diff shows an ignored file, but npm reads it like any other.
+fl_start ignored
+echo '.npmrc' >"$fl_dir/.kogut/fixes/restful-booker-api-testing/ignored/.gitignore"
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/ignored/.npmrc"
+check "an .npmrc that .gitignore names is refused too" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run ignored)"
+fl_start accented
+mkdir "$fl_dir/.kogut/fixes/restful-booker-api-testing/accented/$accented"
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/accented/$accented/.pnpmfile.cjs"
+check "so is a pnpmfile in a directory whose name git would quote" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run accented)"
+fl_start upper
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/upper/.NPMRC"
+check "and an .npmrc in another case, which macOS opens all the same" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run upper)"
 rm -rf "$fl_dir"
 
 echo

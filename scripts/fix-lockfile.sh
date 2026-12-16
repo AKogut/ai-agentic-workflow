@@ -38,15 +38,17 @@ project="$worktree/$dir"
 
 # Configuration that changes how the package manager runs is not a fix's to change.
 # In a refresh the change is measured from the base that was merged in, whose
-# own changes are not the fix's.
+# own changes are not the fix's. A file .gitignore names counts too: the package
+# manager reads such an .npmrc like any other, and no diff would show it. So does
+# any case, because macOS opens .NPMRC as .npmrc.
 from=HEAD
 [ ! -f "$worktree.pr" ] || from="$(jq -r '.base // "HEAD"' "$worktree.pr")"
 # Read in full before the match: grep -q at the end of a pipe can exit before git
 # is done writing, and under pipefail git's SIGPIPE would then hide the match and
 # let the run go on. A git that fails stops the script instead.
-changed="$(git -C "$worktree" diff --name-only --no-renames "$from")"
-untracked="$(git -C "$worktree" ls-files --others --exclude-standard)"
-if grep -qE '(^|/)(\.npmrc|\.pnpmfile\.c?js|\.pnpmfile\.mjs|\.yarnrc(\.yml)?)$' <<<"$changed
+changed="$(kogut_paths "$worktree" diff --name-only --no-renames "$from")"
+untracked="$(kogut_paths "$worktree" ls-files --others)"
+if LC_ALL=C grep -qiE '(^|/)(\.npmrc|\.pnpmfile\.c?js|\.pnpmfile\.mjs|\.yarnrc(\.yml)?)$' <<<"$changed
 $untracked"; then
   die "the fix changes package manager configuration (.npmrc or a pnpmfile); refusing to run it"
 fi
