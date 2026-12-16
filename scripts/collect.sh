@@ -460,9 +460,9 @@ collect_repo() {
 
   # Runs on the default branch only: a red PR is the PR's business, a red main
   # is the repository's. Each workflow also records, from its file on the default
-  # branch, whether it can be started by hand, whether its schedule can cancel
-  # a run started by hand and whether it deploys to Pages; and, when it is red,
-  # why its latest run failed.
+  # branch, whether it can be started by hand and takes inputs then, whether its
+  # schedule can cancel a run started by hand and whether it deploys to Pages;
+  # and, when it is red, why its latest run failed.
   # Every flag is false when the file says nothing, and false is the side that
   # acts: a retry of a Pages deploy, a dispatch its schedule would cancel. So a
   # read that fails must not pass for a file without those lines: it leaves the
@@ -472,7 +472,7 @@ collect_repo() {
   # requested. A path outside the usual characters is not requested either, and
   # stays unread.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable scheduled cancels pages latest cause workflow_file read_status title
+  local path text dispatchable inputs declared scheduled cancels pages latest cause workflow_file read_status title
   echo '{"status": "ok", "not_possible": []}' >"$dir/not-possible.json"
   while read -r id path; do
     # A Dependabot Updates run's title names the update; dependabot-run.jq keeps
@@ -505,8 +505,18 @@ collect_repo() {
         fi
         ;;
     esac
-    dispatchable=false scheduled=false cancels=false pages=false
-    if grep -Eq '^[^#]*workflow_dispatch' <<<"$text"; then dispatchable=true; fi
+    dispatchable=false inputs=false scheduled=false cancels=false pages=false
+    if grep -Eq '^[^#]*workflow_dispatch' <<<"$text"; then
+      dispatchable=true
+      # dispatch-inputs.awk names the inputs, or fails on a form it cannot read
+      # with certainty. Such a file takes inputs too, unless it says the word
+      # nowhere: a wrong yes only holds a run back.
+      if declared="$(awk -f "$KOGUT_ROOT/scripts/dispatch-inputs.awk" <<<"$text" 2>/dev/null)"; then
+        [ -z "$declared" ] || inputs=true
+      elif grep -Eq "^[^#]*inputs[\"']?[[:space:]]*:" <<<"$text"; then
+        inputs=true
+      fi
+    fi
     if grep -Eq '^[^#]*cron:' <<<"$text"; then scheduled=true; fi
     # An expression can turn it on as well, so only a plain false is off. The
     # second grep reads all its input: with -q it could exit before the first is
@@ -534,9 +544,10 @@ collect_repo() {
     # Dependabot's table served not_possible above and go no further.
     cause="$(jq -c 'if type == "object" then {kind, signature} else . end' <<<"$cause")"
     jq -cn --arg id "$id" --arg file "$workflow_file" --argjson dispatchable "$dispatchable" \
-      --argjson scheduled "$scheduled" --argjson cancels "$cancels" --argjson pages "$pages" --argjson cause "$cause" \
-      '{($id): {file: $file, dispatchable: $dispatchable, scheduled: $scheduled, cancels: $cancels, pages: $pages,
-        cause: $cause}}' \
+      --argjson inputs "$inputs" --argjson scheduled "$scheduled" --argjson cancels "$cancels" \
+      --argjson pages "$pages" --argjson cause "$cause" \
+      '{($id): {file: $file, dispatchable: $dispatchable, inputs: $inputs, scheduled: $scheduled, cancels: $cancels,
+        pages: $pages, cause: $cause}}' \
       >"$dir/dispatch/$id.json"
   done < <(jq -r '.[] | select(.state == "active") | "\(.id) \(.path)"' "$dir/workflows.json")
   find "$dir/runs" -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/runs.json"

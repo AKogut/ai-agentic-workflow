@@ -1279,6 +1279,12 @@ def ci_action($w; $runs; $head_sha; $app; $p):
 # (`file` is "unread") says none of it: each of those is false then, the side
 # that retries a Pages deploy or starts a run its schedule cancels. So nothing
 # runs until a read succeeds. A snapshot from before `file` judges as it did.
+# A workflow whose workflow_dispatch declares inputs (`inputs`) is not started
+# with their defaults: a release workflow can default to a dry run or to a test
+# registry, so the run would pass without the work that failed, and its success
+# on the head would close the finding. `dispatch_with_inputs` then keeps the
+# reason a run is called for, for a run whose input someone names. A snapshot
+# from before `inputs` judges as it did.
 def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
   ci_action($w; $runs; $head_sha; $app; $p) as $action
   | if $w.health.latest.conclusion == "startup_failure" then
@@ -1292,6 +1298,9 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     elif $action.name == "dispatch" and $w.scheduled == true and $w.cancels == true
       and ($head_at == null or ($head_at | days_since) < 1) then
       {action: null, held: "its schedule can still cover this head and would cancel a run started by hand (cancel-in-progress)"}
+    elif $action.name == "dispatch" and $w.inputs == true then
+      {action: null, held: "its workflow_dispatch takes inputs, and a run with their defaults may not do the same work: it runs again only with an input named",
+       dispatch_with_inputs: {reason: $action.reason}}
     elif $action == null and ($w.dispatchable | not) and fresh_run_reason($w) != null then
       {action: null, held: "\(fresh_run_reason($w)); it has no workflow_dispatch, so it waits for its next run"}
     else {action: $action, held: null} end;
@@ -1333,7 +1342,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           of_runs: .health.total,
           last_success_at: .health.last_success_at,
           latest_run: (.health.latest | {id, event, conclusion, created_at, url})
-        }],
+        } + ($plan | if .dispatch_with_inputs then {dispatch_with_inputs} else {} end)],
         ci_flaky: [$active[] | select(.health.streak == 0 and .health.failures > 0) | {
           name, path, failures: .health.failures, of_runs: .health.total
         }],

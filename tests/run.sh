@@ -485,6 +485,19 @@ check "a run too old for GitHub to retry runs again at the head instead" \
   "$(wf epsilon old-head) | .action == {name: \"dispatch\", reason: \"the last run is too old for GitHub to retry\"}"
 check "kogut starts a workflow once per head, and nothing while a run is going" \
   "[$(wf epsilon dispatched), $(wf epsilon running) | .action] == [null, null]"
+takes_inputs="$(jq '(.repos[] | select(.name == "epsilon") | .workflows[]) += {inputs: true}' tests/fixtures/state.json |
+  KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a workflow that takes inputs is not started with their defaults, and the reason for a run is kept for one with an input" \
+  "[$(wf epsilon stale), $(wf epsilon old-head)
+     | .action == null and (.held | startswith(\"its workflow_dispatch takes inputs, and a run with their defaults may not do the same work\"))]
+     == [true, true] and ($(wf epsilon old-head) | .dispatch_with_inputs == {reason: \"the last run is too old for GitHub to retry\"})" \
+  "$takes_inputs"
+check "its failed run on the head is still retried, since a retry keeps the inputs the run had" \
+  "$(wf epsilon flaky) | .action.name == \"rerun\" and .held == null and .dispatch_with_inputs == null" "$takes_inputs"
+check "one that takes none, or a snapshot from before inputs were read, is started as before" \
+  "$(wf epsilon stale) | .action.name == \"dispatch\" and .dispatch_with_inputs == null" \
+  "$(jq '(.repos[] | select(.name == "epsilon") | .workflows[]) += {inputs: false}' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 check "a workflow the owner disabled stays disabled" \
   "$(wf epsilon manual-off) | .state == \"disabled_manually\" and .action == null"
 
@@ -3192,6 +3205,17 @@ check "so a Pages workflow whose file could not be read is neither retried nor s
   "$(for s in "$nc_read" "$nc_missing" "$nc_unread"; do
     jq '.state' <<<"$s" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq
   done | jq -cs .)"
+# What the file's workflow_dispatch declares: nothing, an input, inputs in a
+# form dispatch-inputs.awk does not read, and such a form in a file without any.
+nc_inputs="$(for f in 'on:\n  workflow_dispatch:\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      dry-run:\n        type: boolean\n        default: true\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [testpypi, pypi]\n' \
+  '\"on\": [workflow_dispatch]\n' 'on: [push]\nenv:\n  inputs: none\n'; do
+  nc_collect "$nc_red"' | .responses.workflow_file = "'"$f"'"'
+done | jq -cs .)"
+check "collect.sh records whether a workflow started by hand takes inputs, and one it cannot read with certainty does" \
+  '[.[].state.repos[0].workflows[0] | [.dispatchable, .inputs]]
+     == [[true, false], [true, true], [true, true], [true, false], [false, false]]' "$nc_inputs"
 check "GitHub's own dynamic workflows have no file, and none is requested" \
   "$nc_calls"' (.state.repos[0].workflows[0] | .file == "missing" and .dispatchable == false) and calls("/contents/dynamic/") == []' \
   "$(nc_collect '.responses.workflows.workflows[0].path = "dynamic/dependabot/dependabot-updates"')"
