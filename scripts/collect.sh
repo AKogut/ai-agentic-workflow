@@ -77,6 +77,38 @@ branch_runs() {
   jq --arg id "$id" --argjson keep "$keep" '{($id): (map(select(.fork | not) | del(.fork)) | .[:$keep])}' <<<"$page"
 }
 
+# How a push starts a workflow, from its file on stdin: "every" when nothing but
+# the branch decides, "paths" when only a push that touches some files does, and
+# nothing when its `on:` names no push. signals.jq waits for a verdict on the
+# head of the default branch from the first kind alone, since the second may
+# have no run there at all. Branches are not read: a push that starts it on the
+# default branch shows among its runs.
+push_trigger() {
+  awk '
+    function answer(text) { print (text ~ /paths(-ignore)?["\047]?[ \t]*:/ ? "paths" : "every"); done = 1; exit }
+    { sub(/\r$/, ""); sub(/(^|[ \t])#.*$/, "") }
+    /^[ \t]*$/ { next }
+    { indent = match($0, /[^ \t]/) - 1 }
+    indent == 0 {
+      if (in_push) exit
+      in_on = ($0 ~ /^["\047]?on["\047]?[ \t]*:/)
+      level = 0
+      # "on: push", "on: [push, pull_request]" or "on: {push: {paths: [src/**]}}".
+      if (in_on && $0 ~ /[^A-Za-z_-]push([^A-Za-z_-]|$)/) answer($0)
+      next
+    }
+    !in_on { next }
+    level == 0 { level = indent }
+    indent <= level {
+      if (in_push) exit
+      if ($0 ~ /^[ \t]*-[ \t]+["\047]?push["\047]?[ \t]*$/) answer("")
+      if ($0 ~ /^[ \t]*["\047]?push["\047]?[ \t]*:/) { in_push = 1; block = $0 }
+      next
+    }
+    in_push { block = block "\n" $0 }
+    END { if (in_push && !done) answer(block) }'
+}
+
 # The security updates Dependabot said it cannot make, from the runs of its
 # Dependabot Updates workflow as dependabot-run.jq read their titles. A run
 # names one package, or several for a group's update (ephemeral-k8s-test-envs
@@ -489,8 +521,8 @@ collect_repo() {
   # Runs on the default branch only: a red PR is the PR's business, a red main
   # is the repository's. Each workflow also records, from its file on the default
   # branch, whether it can be started by hand and takes inputs then, whether its
-  # schedule can cancel a run started by hand and whether it deploys to Pages;
-  # and, when it is red, why its latest run failed.
+  # schedule can cancel a run started by hand, whether it deploys to Pages and
+  # whether every push starts it; and, when it is red, why its latest run failed.
   # Every flag is false when the file says nothing, and false is the side that
   # acts: a retry of a Pages deploy, a dispatch its schedule would cancel. So a
   # read that fails must not pass for a file without those lines: it leaves the
@@ -500,7 +532,7 @@ collect_repo() {
   # requested. A path outside the usual characters is not requested either, and
   # stays unread.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable inputs declared scheduled cancels pages latest cause workflow_file read_status updates
+  local path text dispatchable inputs declared scheduled cancels pages push latest cause workflow_file read_status updates
   echo '{"status": "ok", "not_possible": []}' >"$dir/not-possible.json"
   while read -r id path; do
     # A Dependabot Updates run's title names the update; dependabot-run.jq keeps
@@ -553,6 +585,7 @@ collect_repo() {
     # done writing, and under pipefail the first one's SIGPIPE would read as no.
     if grep -E '^[^#]*cancel-in-progress:' <<<"$text" | grep -Ev ':[[:space:]]*false' >/dev/null; then cancels=true; fi
     if grep -Eq '^[^#]*actions/(deploy-pages|upload-pages-artifact)' <<<"$text"; then pages=true; fi
+    push="$(push_trigger <<<"$text")"
     # The same "latest" that health in signals.jq judges. Dependabot's own runs
     # are not the repository's CI, but a red one is read like any other, because
     # its log says when an update cannot be made. No other dynamic run is. A run
@@ -575,9 +608,9 @@ collect_repo() {
     cause="$(jq -c 'if type == "object" then {kind, signature} else . end' <<<"$cause")"
     jq -cn --arg id "$id" --arg file "$workflow_file" --argjson dispatchable "$dispatchable" \
       --argjson inputs "$inputs" --argjson scheduled "$scheduled" --argjson cancels "$cancels" \
-      --argjson pages "$pages" --argjson cause "$cause" \
+      --argjson pages "$pages" --arg push "$push" --argjson cause "$cause" \
       '{($id): {file: $file, dispatchable: $dispatchable, inputs: $inputs, scheduled: $scheduled, cancels: $cancels,
-        pages: $pages, cause: $cause}}' \
+        pages: $pages, push: (if $push == "" then null else $push end), cause: $cause}}' \
       >"$dir/dispatch/$id.json"
   done < <(jq -r '.[] | select(.state == "active") | "\(.id) \(.path)"' "$dir/workflows.json")
   find "$dir/runs" -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/runs.json"

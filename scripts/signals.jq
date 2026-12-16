@@ -438,12 +438,13 @@ def is_app($app): IN($app, "\($app)[bot]", "app/\($app)");
 # Whether kogut may merge a PR with nobody watching: the one tier the owner agreed
 # to on 2026-11-03. A patch to a dev dependency, by the title and by Dependabot's
 # own metadata, from a head commit only Dependabot wrote, past the full cooldown,
-# onto a default branch that is not red. Every reason not to is listed, and
-# whatever cannot be read counts as a reason. A fix for a high alert skips the
-# cooldown in the gate but not here: the cooldown is the only guard this tier has
-# against a hostile release, because nobody reads the prompt. $red names the red
-# workflows of the default branch, without Dependabot's own runs.
-def auto_merge_rule($p; $red):
+# onto a default branch that is not red and whose head CI has judged. Every
+# reason not to is listed, and whatever cannot be read counts as a reason. A fix
+# for a high alert skips the cooldown in the gate but not here: the cooldown is
+# the only guard this tier has against a hostile release, because nobody reads
+# the prompt. $red names the red workflows of the default branch, without
+# Dependabot's own runs, and $head is what head_verdicts says of its head.
+def auto_merge_rule($p; $red; $head):
   (.head_commit.updates) as $u
   | (.age_days // -1) as $age
   | ($p.cooldown_days | if type == "number" then . else null end) as $cooldown
@@ -452,6 +453,9 @@ def auto_merge_rule($p; $red):
   | [
       (if ($p.auto_merge | if type == "object" then .enabled else null end) != true then "auto-merge is off" else empty end),
       (if $red != [] then "the default branch is red: \($red | join(", "))" else empty end),
+      (if $head != null and $head.sha == null then "the default branch's head could not be read" else empty end),
+      (($head.unjudged // []) | if . == [] then empty
+        else "the default branch's head has no CI verdict yet: \(map("\(.name) (\(.state))") | join(", "))" end),
       (if .ready_to_merge == true then empty
        elif $others != [] then "not ready: \($others | join("; "))"
        elif $old_enough then "not ready"
@@ -1238,6 +1242,44 @@ def health($runs):
       last_success_at: ($done | map(select(.conclusion == "success")) | first | .created_at?)
     };
 
+# Which workflows have given their verdict on the head of the default branch.
+# ci_failing goes by each workflow's newest verdict, whatever commit it was on:
+# on 16 Dec 2026 flakemetry's head was a merge its own workflow had made, CI was
+# still running there, and main read as green from the commit before, so the
+# next unattended merge could have landed on code nobody had tested.
+# A workflow is asked when every push starts it (`push` is "every" in its file,
+# or the file is unread) and it has run on a push to this branch, or when it was
+# started on the head itself, by a push that matched its paths, by hand or by
+# another workflow. One that only a schedule starts there is not asked, so a
+# nightly run holds nothing back, and neither is one whose run its `if` skipped.
+# Cancelled is no verdict, as in health. GitHub starts nothing on a push made
+# with a workflow's own token, so such a head waits until somebody starts CI
+# there or the next push does. `overdue` is a head six hours old, longer than
+# any workflow here runs. A snapshot from before `push` was read from the files
+# judges nothing (null), and one whose head could not be read says so with `sha`.
+def head_verdicts($active; $runs; $sha; $at):
+  if any($active[]; has("push")) | not then null
+  elif $sha == null then {sha: null, committed_at: null, judged: [], unjudged: [], overdue: false}
+  else
+    [$active[] | select(.path | startswith("dynamic/dependabot/") | not) | . as $w
+      | ($runs[.id | tostring] // []) as $all
+      | [$all[] | select(.head_sha == $sha and .conclusion != "skipped")] as $here
+      | select((any($all[]; .event == "push") and ($w.push == "every" or $w.file == "unread"))
+          or any($here[]; .event != "schedule"))
+      | {name, path, judged: ($w.health.latest != null and $w.health.latest.head_sha == $sha),
+         state: (if any($here[]; .status != "completed") then "running"
+           elif $here == [] then "not started"
+           elif any($here[]; .conclusion == "cancelled") then "cancelled" else "no result" end)}] as $asked
+    | [$asked[] | select(.judged | not) | {name, path, state}] as $unjudged
+    | {
+        sha: $sha,
+        committed_at: $at,
+        judged: [$asked[] | select(.judged) | .name],
+        unjudged: $unjudged,
+        overdue: ($unjudged != [] and $at != null and now_ts - ($at | fromdateiso8601) >= 6 * 3600)
+      }
+  end;
+
 # What kogut may run on GitHub to settle a red workflow on the default branch.
 # Nothing while a run is going. A failed run on the current head may have its
 # failed jobs retried once, while the failures are few: one that keeps coming
@@ -1368,6 +1410,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         ci_flaky: [$active[] | select(.health.streak == 0 and .health.failures > 0) | {
           name, path, failures: .health.failures, of_runs: .health.total
         }],
+        ci_head: head_verdicts($active; $r.runs // {}; $r.repo.head_sha; $r.repo.last_commit_at),
         ci_startup: startup_signal($r),
         # GitHub disables a scheduled workflow after 60 days without activity;
         # one the owner disabled stays as it is.
@@ -1416,7 +1459,8 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     | . + {findings: findings}
     | . + {tasks: tasks($r; $owner; $app), features: features($r; $owner; $app; $p)}
     | [.ci_failing[] | select(.path | startswith("dynamic/dependabot/") | not) | .name] as $red
-    | .dependabot_prs |= map(. + {auto_merge: auto_merge_rule($p; $red)})
+    | .ci_head as $head
+    | .dependabot_prs |= map(. + {auto_merge: auto_merge_rule($p; $red; $head)})
   end]
 }
 | .shared_updates = (.repos | shared_updates)

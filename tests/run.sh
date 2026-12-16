@@ -1683,6 +1683,58 @@ check "a red default branch keeps every PR waiting" \
    | (.eligible | not) and .why == ["the default branch is red: Nightly"]' "$am"
 check "a red run of Dependabot's own does not" \
   '.repos[] | select(.name == "own-red") | .dependabot_prs[0].auto_merge.eligible' "$am"
+# The repository "clean" with workflows of its own, each with the kind of push
+# that starts it and its runs, newest first, as [event, status, conclusion, commit]:
+# "head" is the head of main, from 2026-10-29T00:00:00Z.
+am_head() {
+  jq --argjson w "$(jq -cn "$1")" '(.repos[] | select(.name == "clean")) |= (.repo.head_sha as $sha
+      | .workflows = [$w | to_entries[] | {id: (.key + 1), name: .value.name, path: ".github/workflows/\(.value.name).yml",
+          state: "active", file: "ok", push: .value.push} + (.value.over // {})]
+      | .runs = ([$w | to_entries[] | {key: (.key + 1 | tostring), value: [.value.runs | to_entries[]
+          | {id: .key, event: .value[0], status: .value[1], conclusion: .value[2], run_attempt: 1,
+             created_at: "2026-10-29T0\(9 - .key):00:00Z", head_sha: (if .value[3] == "head" then $sha else "b" * 40 end),
+             url: "u", triggered_by: "x"}]}] | from_entries))' "$am_fixture" | KOGUT_NOW="${2:-2026-10-30T12:00:00Z}" jq -f scripts/signals.jq
+}
+am_unjudged="$(am_head '[
+  {name: "ci", push: "every", runs: [["workflow_dispatch", "in_progress", null, "head"], ["push", "completed", "success", "old"]]},
+  {name: "images", push: "every", runs: [["push", "completed", "cancelled", "head"], ["push", "completed", "success", "old"]]},
+  {name: "lint", push: "every", runs: [["push", "completed", "success", "head"]]},
+  {name: "scan", push: "every", runs: [["push", "completed", "success", "old"]]},
+  {name: "unread", push: null, over: {file: "unread"}, runs: [["push", "completed", "success", "old"]]}]')"
+check "a head CI has not judged keeps every PR waiting: a run still going, a cancelled one, or none" \
+  "$am_helpers"' am(1) == {eligible: false, why: ["the default branch'"'"'s head has no CI verdict yet: ci (running), images (cancelled), scan (not started), unread (not started)"]}
+     and (repo("clean") | .ci_failing == [] and .ci_head.judged == ["lint"]
+       and (.ci_head.unjudged | map(.state)) == ["running", "cancelled", "not started", "not started"])' "$am_unjudged"
+check "the gate itself is unchanged, and nothing about the head is a finding" \
+  'repo("clean") | (.dependabot_prs[] | select(.number == 1) | .ready_to_merge) and all(.findings[]; .kind | startswith("ci") | not)' "$am_unjudged"
+check "a schedule, a push to other paths, a skipped run or a push to a tag asks for no verdict on the head" \
+  "$am_helpers"' am(1).eligible and (repo("clean") | .ci_head.unjudged == [] and .ci_head.judged == ["paths-here"])' \
+  "$(am_head '[
+    {name: "nightly", push: null, runs: [["schedule", "in_progress", null, "head"], ["schedule", "completed", "success", "old"]]},
+    {name: "docs", push: "paths", runs: [["push", "completed", "success", "old"]]},
+    {name: "comments", push: null, runs: [["issue_comment", "completed", "skipped", "head"]]},
+    {name: "release", push: "every", runs: [["workflow_dispatch", "completed", "success", "old"]]},
+    {name: "paths-here", push: "paths", runs: [["push", "completed", "success", "head"]]}]')"
+check "a push that matched the paths, or a run started by hand, does ask for one" \
+  "$am_helpers"' (am(1).eligible | not) and (repo("clean") | .ci_head.unjudged | map(.name)) == ["docs", "release"]' \
+  "$(am_head '[
+    {name: "docs", push: "paths", runs: [["push", "queued", null, "head"], ["push", "completed", "success", "old"]]},
+    {name: "release", push: null, runs: [["workflow_dispatch", "completed", "cancelled", "head"]]}]')"
+check "a snapshot from before push was read from the files judges as it did" \
+  "$am_helpers"' am(1).eligible and repo("clean").ci_head == null' \
+  "$(jq '(.repos[] | select(.name == "clean")) |= (.workflows = [{id: 1, name: "ci", path: ".github/workflows/ci.yml", state: "active"}]
+      | .runs = {"1": [{id: 1, event: "push", status: "in_progress", conclusion: null, created_at: "2026-10-29T09:00:00Z", head_sha: .repo.head_sha, url: "u"}]})' "$am_fixture" |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a head that could not be read keeps every PR waiting too" \
+  "$am_helpers"' am(1) == {eligible: false, why: ["the default branch'"'"'s head could not be read"]}' \
+  "$(jq '(.repos[] | select(.name == "clean")) |= (.repo.head_sha = null | .workflows = [{id: 1, name: "ci", path: ".github/workflows/ci.yml",
+      state: "active", push: "every"}])' "$am_fixture" | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+head_digest='[.[] | select(.name == "clean") | {status, line: (.text | split("\n") | map(select(startswith("**Head not judged:**"))))}]'
+check "the digest says so once the head is six hours old, and the colour stays" \
+  '.[0][0].line == [] and .[1][0].line == ["**Head not judged:** CI has given no verdict on the head of main since 2026-10-29 00:00 UTC: ci (running)."]
+     and .[0][0].status == .[1][0].status and .[2][0].line == []' \
+  "$(ci='[{"name": "ci", "push": "every", "runs": [["push", "in_progress", null, "head"], ["push", "completed", "success", "old"]]}]'
+    { am_head "$ci" 2026-10-29T05:59:00Z; am_head "$ci" 2026-10-29T06:00:00Z; echo "$am"; } | jq -c -f scripts/digest.jq | jq -c "$head_digest" | jq -s .)"
 am_off() { jq "$1" "$am_fixture" | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq; }
 check "enabled: false merges nothing" \
   '.repos[0].dependabot_prs[0].auto_merge | (.eligible | not) and .why == ["auto-merge is off"]' \
@@ -3260,6 +3312,15 @@ check "so a Pages workflow whose file could not be read is neither retried nor s
   "$(for s in "$nc_read" "$nc_missing" "$nc_unread"; do
     jq '.state' <<<"$s" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq
   done | jq -cs .)"
+# How a push starts the workflow, in the forms GitHub takes for it.
+nc_push="$(for f in 'on: push\n' 'on: [pull_request, push]\n' 'on:\n  - push\n' \
+  'on:\n  push:\n    branches: [main] # paths: none\n  pull_request:\n    paths: [src/**]\njobs:\n  push:\n    paths: x\n' \
+  'on:\n  schedule:\n    - cron: \"0 3 * * *\"\n  push:\n    branches: [main]\n    paths-ignore:\n      - docs/**\n' 'on: {push: {paths: [src/**]}}\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\njobs:\n  push:\n    runs-on: x\n'; do
+  nc_collect "$nc_red"' | .responses.workflow_file = "'"$f"'"'
+done | jq -cs .)"
+check "collect.sh records whether every push starts a workflow, only some paths, or none" \
+  '[.[].state.repos[0].workflows[0].push] == ["every", "every", "every", "every", "paths", "paths", null]' "$nc_push"
 # What the file's workflow_dispatch declares: nothing, an input, inputs in a
 # form dispatch-inputs.awk does not read, and such a form in a file without any.
 nc_inputs="$(for f in 'on:\n  workflow_dispatch:\n' \
