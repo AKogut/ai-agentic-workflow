@@ -2978,7 +2978,8 @@ check "its digest is green and says nothing about Node or alerts" \
   '.[0] | .status == "green" and (.text | contains("Nothing needs you.") and (contains("Node") | not) and (contains("Alerts") | not))' \
   "$(jq -c '.repos[0].dependabot_prs = []' <<<"$self_in" | jq -c -f scripts/digest.jq)"
 
-# A fix never changes .claude/settings.json, in kogut's own repository or any other.
+# A fix never changes .claude/settings.json, nor the hooks, agents and workflows
+# beside it, in kogut's own repository or any other.
 stage_dir="$(mktemp -d)"
 mkdir -p "$stage_dir/repo/.claude"
 echo '{}' >"$stage_dir/repo/.claude/settings.json"
@@ -3031,6 +3032,41 @@ mkdir -p "$stage_dir/repo/other/.Claude"
 echo '{}' >"$stage_dir/repo/other/.Claude/Settings.json"
 check "settings in another case are the same file on macOS, and are refused" \
   'contains("the fix changes other/.Claude/Settings.json")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/.claude/hooks"
+echo x >"$stage_dir/repo/.claude/hooks/guard.sh"
+check "a fix that changes a hook, which checks every call, is refused" \
+  'contains("the fix changes .claude/hooks/guard.sh: what an agent may run is the owner'"'"'s to set, by hand")' "$(staged)"
+unstage
+# git lists a link as one path, with nothing after it, so the files behind it
+# show under their own names, which no rule looks at.
+mkdir -p "$stage_dir/repo/tools/agent" "$stage_dir/repo/web"
+echo '{}' >"$stage_dir/repo/tools/agent/settings.json"
+ln -s ../tools/agent "$stage_dir/repo/web/.claude"
+check "a link in the place of .claude is refused, whatever it leads to" 'contains("the fix changes web/.claude: ")' "$(staged)"
+unstage
+for owned_dir in hooks agents workflows; do
+  mkdir -p "$stage_dir/repo/tools/agent"
+  echo x >"$stage_dir/repo/tools/agent/a.md"
+  ln -s ../tools/agent "$stage_dir/repo/.claude/$owned_dir"
+  check "so is one in the place of .claude/$owned_dir" 'contains("the fix changes .claude/'"$owned_dir"': ")' "$(staged)"
+  unstage
+done
+# U+212A and U+017F, which macOS takes for a k and an s.
+kelvin=$'\342\204\252' long_s=$'\305\277'
+for owned_path in "hoo${kelvin}s/guard.sh" "wor${kelvin}flows/a.js" "agent$long_s/a.md" "${long_s}ettings.json"; do
+  mkdir -p "$(dirname "$stage_dir/repo/app/.claude/$owned_path")"
+  echo x >"$stage_dir/repo/app/.claude/$owned_path"
+  check "a name macOS opens as the same file is refused: $owned_path" \
+    'contains("the fix changes app/.claude/'"$owned_path"': ")' "$(staged)"
+  unstage
+done
+mkdir -p "$stage_dir/repo/docs/claude/hooks" "$stage_dir/repo/.claude/skills/kogut/hooks"
+echo x >"$stage_dir/repo/docs/claude/hooks/a.md"
+echo x >"$stage_dir/repo/docs/my.claude"
+echo x >"$stage_dir/repo/.claude/skills/kogut/hooks/$accented.md"
+echo x >"$stage_dir/repo/.claudeignore"
+check "a name that only looks like one of these goes through" '. == "staged\n"' "$(staged)"
 unstage
 mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"

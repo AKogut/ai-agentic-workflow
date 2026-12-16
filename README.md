@@ -36,7 +36,7 @@
 
 What kogut did from 30 Oct to 15 Dec 2026, as counted by `/kogut progress`:
 
-| **104** | **105** | **48** | **64** | **1003** |
+| **104** | **105** | **48** | **64** | **1013** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 104 merged on my approval | issues filed, 24 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
@@ -155,7 +155,7 @@ flowchart LR
 - **A saved workflow starts the agents.** [`kogut-agents.js`](.claude/workflows/kogut-agents.js) takes the plan as its input, checks every entry again, and runs at most a few agents at once. Each review starts as soon as its fixer is done.
 - **Agents prepare, they never act.** Every role runs with `permissionMode: dontAsk`, so a call an `ask` rule covers is refused, not asked, and in auto mode, where the session's mode overrides theirs, my permission hook denies them instead. Only the fixer edits, in its own worktree, and the reviewer reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
 - **One session acts.** The main session reads every diff with the reviewer's findings, runs the real calls and reports them. Nothing waits for me.
-- **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/agents/` or `.claude/workflows/` is refused before anything leaves the machine.
+- **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/` or `.claude/workflows/`, or puts a link in their place, is refused before anything leaves the machine.
 
 ## Security model
 
