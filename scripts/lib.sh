@@ -286,25 +286,35 @@ kogut_paths() {
   git -C "$worktree" "$@" -z | LC_ALL=C tr '\0' '\n'
 }
 
+# The first of the paths on stdin that only the owner changes, by hand, or
+# nothing. In any .claude/, kogut's own included: settings.json says what an agent
+# may run without asking, hooks/ holds what checks each call, agents/ says which
+# tools each agent has, and workflows/ which agents start and how many at once.
+# git names a link by its own path, with nothing after it, so .claude itself and
+# each of these directories count as a path too: a link there would put other
+# files in their place. Case does not matter, because macOS opens
+# .Claude/Settings.json as the same file. It does so as well for a name with a
+# Kelvin sign for its k or a long s for its s, so a name right under .claude/
+# with anything outside ASCII in it counts as one of these, whatever it spells.
+kogut_owned() {
+  LC_ALL=C grep -Ei '(^|/)\.claude($|/(settings(\.local)?\.json|hooks|agents|workflows)($|/)|/[^/]*[^ -~])' |
+    head -n 1 || true
+}
+
 # Stages everything in a fix's worktree and checks it. The change must not be
 # empty, and it may touch .github/workflows/ only when $2 is true: a workflow
 # on a branch runs with the repository's secrets before review, so the owner
-# should see that flag in the prompt. It never touches a .claude/settings.json,
-# .claude/agents/ or .claude/workflows/: the first says what an agent may run
-# without asking, the second which tools each agent has, and the third which
-# agents start and how many at once, kogut's own included, so only the owner
-# changes them, by hand, in whatever case they are spelled: macOS opens
-# .Claude/Settings.json as the same file. Then the changed lines and the text ($3)
-# are scanned with gitleaks. The change is measured from the worktree's HEAD, or
-# from $4 when a refresh merged the PR's base into the worktree: then it is what
-# the PR holds against that base, because the base's own changes are not the
-# fix's to answer for.
+# should see that flag in the prompt. It never touches what kogut_owned below
+# names. Then the changed lines and the text ($3) are scanned with gitleaks. The
+# change is measured from the worktree's HEAD, or from $4 when a refresh merged
+# the PR's base into the worktree: then it is what the PR holds against that
+# base, because the base's own changes are not the fix's to answer for.
 kogut_stage() {
   local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed added owned leftover
   git -C "$worktree" add -A
   changed="$(kogut_paths "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
-  owned="$(LC_ALL=C grep -Ei '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
+  owned="$(kogut_owned <<<"$changed")"
   [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
   # A copy that a merge tool, patch or an editor leaves beside a file is never
   # part of a fix: flakemetry #584 shipped a 339-line apps/docs/guide/cli.md.orig
