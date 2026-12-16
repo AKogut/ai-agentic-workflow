@@ -45,7 +45,7 @@
         },
         {
           "number": 3,
-          "title": "chore(deps): bump the production group with 9 updates",
+          "title": "chore(deps): bump the production group with 2 updates",
           "body": "Bumps the production group with 2 updates:\n\nUpdates `next` from 16.4.2 to 16.4.3\nUpdates `@aws-sdk/client-s3` from 3.1152.0 to 3.1152.1\n",
           "author": { "login": "app/dependabot" },
           "isDraft": false,

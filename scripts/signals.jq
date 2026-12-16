@@ -46,21 +46,32 @@ def semver_change($from; $to):
 
 def semver_rank: {patch: 1, minor: 2, major: 3}[.] // 0;
 
+# A version starts with a digit, after an optional v, and a commit or an image
+# digest is no version even when it does: 4e16a98 to 931db63 says nothing about
+# how far the change reaches.
+def a_version: test("^v?[0-9]") and (test("^[0-9a-f]{7,64}$") | not);
+
 # "bump x from 1.2.3 to 2.0.0" → {package, from, to, semver}. Null for group
 # PRs, whose title carries no versions.
 def bump:
   [.title | capture("[Bb]ump (?<package>[^ ]+) from v?(?<from>[0-9][^ ]*) to v?(?<to>[0-9][^ ]*)")] | first
-  | if . == null then null else . + {semver: semver_change(.from; .to)} end;
+  | if . == null or ((.from | a_version) and (.to | a_version) | not) then null
+    else . + {semver: semver_change(.from; .to)} end;
 
 # Dependabot names each update of a group PR in its body, in a table at the top
 # ("| [name](url) | `1.2.3` | `1.3.0` |") and in an "Updates `name` from 1.2.3
 # to 1.3.0" line. A long body is cut short, so some updates are only in the
-# table. One line yields at most one update.
-def body_updates:
+# table. One line yields at most one row, with its versions as written.
+def body_rows:
   splits("\r?\n")
-  | [capture("^Updates `(?<package>[^`]+)` from v?(?<from>[0-9][^ ]*) to v?(?<to>[0-9][^ ]*)$"),
-     capture("^\\| \\[(?<package>[^\\]]+)\\]\\([^)]*\\) \\| `v?(?<from>[0-9][^`]*)` \\| `v?(?<to>[0-9][^`]*)` \\|$")]
+  | [capture("^Updates `(?<package>[^`]+)` from `?(?<from>[^ `]+)`? to `?(?<to>[^ `]+)`?$"),
+     capture("^\\| \\[(?<package>[^\\]]+)\\]\\([^)]*\\) \\| `(?<from>[^`]*)` \\| `(?<to>[^`]*)` \\|$")]
   | first // empty;
+
+# The rows whose two versions can be compared, without their v.
+def body_updates:
+  body_rows | select((.from | a_version) and (.to | a_version))
+  | .from |= ltrimstr("v") | .to |= ltrimstr("v");
 
 def distinct: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
 
@@ -68,6 +79,25 @@ def distinct: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
 # update but never hide one, and the PR is rated by its riskiest update.
 def updates:
   [.body // "" | body_updates] | distinct | map(. + {semver: semver_change(.from; .to)});
+
+# Why a group's reach is not known, or null: a row whose versions cannot be
+# compared, such as an action taken from one commit to another, or fewer updates
+# read than the title's "with 3 updates". Without this the group was rated by
+# the rows that could be read, so a commit of any code passed as part of a
+# patch. A package counts once, as in the title, however many directories list
+# it. A quoted line can only add a reason here, never take one away. The text
+# carries numbers alone, because a blocker goes to a channel.
+def unread_rows:
+  if bump != null then null
+  else
+    ([.body // "" | body_rows | select((.from | a_version) and (.to | a_version) | not) | .package] | unique) as $unread
+    | ([updates[].package] | unique) as $read
+    | ([.title | capture("\\bgroup\\b.* with (?<n>[0-9]+) updates?\\b") | .n | tonumber] | first // 0) as $said
+    | ([$said, ($read + $unread | unique | length)] | max) as $all
+    | (($read - $unread) | length) as $good
+    | if $good >= $all then null
+      else "the versions of \($all - $good) of the group's \($all) update\(if $all == 1 then "" else "s" end) could not be read" end
+  end;
 
 # The part of a Dependabot body that Dependabot writes itself: everything before
 # the first <details>, where the quoted release notes, changelogs and commits
@@ -80,7 +110,6 @@ def own_text: .body // "" | .[:(index("<details>") // length)];
 # blocks and are left out, which can miss a fix but never invent one.
 def own_updates: [(bump // empty | {package, from, to}), (own_text | body_updates)] | distinct;
 
-# The npm scopes ("@opentelemetry") a PR takes to a new major.
 # "bump node from `6bd9ab4` to `454d0b0`": Dependabot moved an image to a new
 # digest of the same tag, as flakemetry #593 took node:26-alpine. The title
 # names two digests and no version, so the PR says what changed only in the
@@ -99,9 +128,12 @@ def digest_bump:
     then {package: $t.package, from: $t.from, to: $t.to, tag: $b.new}
     else null end;
 
+# The npm scopes ("@opentelemetry") a PR takes to a new major. @types is none,
+# as in lockstep_family below: two of its packages that go to a new major are
+# two upgrades.
 def major_scopes:
   [(.bump // empty), .updates[] | select(.semver == "major") | .package
-    | select(startswith("@")) | split("/")[0]] | unique;
+    | select(startswith("@") and (startswith("@types/") | not)) | split("/")[0]] | unique;
 
 # The updates a PR carries: the one its title names, or the ones a group lists.
 # Any other "Updates" line in the body of a PR whose title names its update
@@ -190,6 +222,17 @@ def not_possible_word($a; $not_possible):
 # Whether Dependabot said it cannot make a security update for the alert.
 def not_possible($a; $not_possible): not_possible_word($a; $not_possible) != [];
 
+# Whether Dependabot's word on the open alerts was read in full: "partial" also
+# when the runs read do not reach back to an open alert (`oldest_run_at`, which
+# collect.sh records when older runs may exist), since what Dependabot said of
+# it may be in one of those. A snapshot from before oldest_run_at keeps the
+# status collect.sh gave.
+def not_possible_status($alerts):
+  . as $u
+  | if $u.status == "ok" and $u.oldest_run_at != null
+      and any($alerts[]; (.created_at // "") < $u.oldest_run_at) then "partial"
+    else $u.status end;
+
 # The packages with an alert that no open Dependabot PR fixes and kogut takes
 # on: a critical or high one, and a medium one whose security update Dependabot
 # said it cannot make (decided by the owner on 2026-12-14), so a fix for them
@@ -256,14 +299,81 @@ def commit_metadata:
         end
     end;
 
+# The cooldown of a Dependabot PR. It guards against a hostile release, which is
+# usually caught and pulled within days, so it counts from when what the PR
+# carries came out. Dependabot takes an open PR to a newer release in place, so a
+# PR opened long ago can carry one from this morning. 15 of the latest 60 or so
+# PRs of each repository were moved like that by 16 Dec 2026. None of them to a
+# release under three days old, but nothing here would have held one back.
+# collect.sh dates every release an npm PR newly locks (`new_releases`), the
+# transitive ones included, so the clock (`since`) starts at the latest of these
+# (`basis` says which):
+#   created  the PR was opened after its youngest release came out
+#   release  the youngest release the PR newly locks
+#   head     something could not be dated (an action, an image, a failed read),
+#            and the head commit, which a newer version would have moved, is
+#            younger than the PR. A rebase moves it too and starts the clock
+#            again, which only a PR whose releases are dated is spared.
+# With something undated and no date for the head either, nothing says how old
+# it is, so `since` and `until` are null and it is held until a read succeeds. A
+# snapshot from before collect.sh dated Dependabot's PRs goes by the PR's age, as
+# it did then.
+# A fix for an alert at cooldown_skip_severity or worse lifts the cooldown for
+# the packages that fix it ($lifted): there the known vulnerability is the
+# greater risk. The rest of a group has no such reason to skip it, so it must be
+# old enough on its own: by its release dates alone, which do not make the fix
+# wait for the PR's age, or by the clock above when they are not all known.
+# $packages are the ones the PR names.
+def dependabot_cooldown($p; $packages; $lifted):
+  def ts: if type == "string" then (try fromdateiso8601 catch null) else null end;
+  .new_releases as $n
+  | ($p.cooldown_days | if type == "number" then . else null end) as $days
+  | (.createdAt | ts) as $created
+  | (.head_committed_at | ts) as $head
+  | [$n.recent[]? | . + {ts: (.published_at | ts)}] as $recent
+  | (($n.unread // []) + [$recent[] | select(.ts == null) | "\(.name)@\(.version) has no publish date kogut can read"]) as $unread
+  | ($n != null and $unread == [] and ($n.lockfiles // []) != []) as $dated
+  | ($n.youngest // null | if . != null then . + {ts: (.published_at | ts)} else null end
+      | if .ts == null then null else . end) as $youngest
+  | ($lifted != [] and ($n == null or ($packages - $lifted) == [])) as $free
+  | ([{basis: "created", ts: $created}]
+      + (if $youngest != null then [{basis: "release", ts: $youngest.ts, release: ($youngest | {name, version})}] else [] end)
+      + (if $n != null and ($dated | not) then [{basis: "head", ts: $head}] else [] end)) as $clocks
+  | (if any($clocks[]; .ts == null) then {basis: null, ts: null}
+     else reduce $clocks[1:][] as $c ($clocks[0]; if $c.ts > .ts then $c else . end) end) as $full
+  # What the gate waits for: the whole PR, or without the packages of the fix.
+  | (if $lifted == [] or ($dated | not) then $full
+     else [$recent[] | select(.name | IN($lifted[]) | not)] | max_by(.ts)
+       | if . == null then null else {basis: "release", ts, release: {name, version}} end
+     end) as $gate
+  | (if $free or $days == null or $gate == null then false
+     else $gate.ts == null or now_ts - $gate.ts < $days * 86400 end) as $held
+  | {
+      # The whole PR's clock, which auto_merge_rule goes by: a fix waits there.
+      since: ($full.ts | if . then todate else null end),
+      basis: $full.basis,
+      release: ($full.release // null),
+      lifted: $lifted,
+      unread: $unread,
+      held: $held,
+      held_by: (if $held then $gate | {basis, release: (.release // null), since: (.ts | if . then todate else null end)} else null end),
+      until: (if $held and $gate.ts != null then $gate.ts + $days * 86400 | todate else null end)
+    };
+
+# The words for what a clock started at, when it is not the day the PR was
+# opened. A package's name comes from npm's registry, where releases.sh looked
+# it up, so it carries no other text into a channel.
+def clock_text:
+  if .basis == "release" then "\(.release.name) \(.release.version) came out on \(.since[0:10])"
+  elif .basis == "head" then "not all it carries could be dated, and its head is from \(.since[0:10])"
+  elif .basis == null then "neither what it carries nor its head could be dated"
+  else null end;
+
 # The merge gate. A PR is ready only when nothing below applies; the model may
 # hold a ready PR back, but never merges past a blocker. split_majors and
 # split_lockstep add the blockers that need the other PRs, and ready_to_merge
-# is set after them.
-# The cooldown guards against a hostile release, which is usually caught and
-# pulled within days. A PR that fixes an alert at cooldown_skip_severity or
-# worse skips it: there the known vulnerability is the greater risk. Without
-# the setting, every PR waits.
+# is set after them. The cooldown is the rule above; without
+# cooldown_skip_severity no fix lifts it.
 def dependabot_pr($required; $alerts; $p):
   checks as $c
   | checks_state($c) as $state
@@ -276,8 +386,8 @@ def dependabot_pr($required; $alerts; $p):
   | pr_directory as $dir
   | fixed_alerts($dir; own_updates; $alerts) as $fixes
   | ($p.cooldown_skip_severity | severity_rank) as $skip
-  | ($skip > 0 and any($fixes[]; (.severity | severity_rank) >= $skip)) as $urgent
-  | ($age < $p.cooldown_days and ($urgent | not)) as $held
+  | ({bump: $bump, updates: $updates} | [carried[].package] | unique) as $packages
+  | dependabot_cooldown($p; $packages; [$fixes[] | select($skip > 0 and (.severity | severity_rank) >= $skip) | .package]) as $cooldown
   | {
       number, title, url,
       branch: .headRefName,
@@ -288,9 +398,11 @@ def dependabot_pr($required; $alerts; $p):
       head_commit: {authors: (.head_authors // []), updates: (.head_message | commit_metadata)},
       # A run started on the branch has the repository's secrets, which
       # Dependabot's own runs do not, so it waits for the cooldown like a merge.
-      in_cooldown: $held,
-      # When the cooldown ends, while it holds the PR back.
-      cooldown_ends: (if $held then (.createdAt | fromdateiso8601) + $p.cooldown_days * 86400 | todate else null end),
+      in_cooldown: $cooldown.held,
+      # When the cooldown ends, while it holds the PR back; null then when
+      # nothing says how old the PR's content is.
+      cooldown_ends: $cooldown.until,
+      cooldown: $cooldown,
       bump: $bump,
       # An image moved to a new digest of the same tag, whose semver is `digest`.
       digest: $digest,
@@ -316,19 +428,27 @@ def dependabot_pr($required; $alerts; $p):
           "behind the default branch: the ruleset wants it up to date, and Dependabot rebases only on conflicts"
         else empty end),
         (if .isDraft then "draft" else empty end),
-        (if $held then "younger than the \($p.cooldown_days)-day cooldown" else empty end),
-        (if $semver == null then "no versions in the title or the body" else empty end)
+        (if $cooldown.held then "younger than the \($p.cooldown_days)-day cooldown"
+          + ($cooldown.held_by | clock_text | if . then ": \(.)" else "" end) else empty end),
+        (if $semver == null then "no versions in the title or the body"
+         elif $digest == null then (unread_rows // empty) else empty end)
       ]
     };
 
+# Whether two PRs, or the updates they carry, can be about one lockfile: they
+# name the same directory, or one is a group across several, which names none
+# and so may be about any of them.
+def same_directory($a; $b): $a.directory == $b.directory or $a.directory == null or $b.directory == null;
+
 # Majors that one npm scope takes across several PRs (@opentelemetry/core in
 # one, its exporters in another) are one upgrade. Merged one at a time they
-# leave the scope on two majors, so none of the PRs is ready on its own.
+# leave the scope on two majors, so none of the PRs is ready on its own. In two
+# directories they are two upgrades, each whole in its own lockfile.
 def split_majors:
-  (map({number, scopes: major_scopes})) as $s
+  (map({number, directory, scopes: major_scopes})) as $s
   | map(. as $pr
       | ($s[] | select(.number == $pr.number) | .scopes) as $mine
-      | [$s[] | select(.number != $pr.number and any(.scopes[]; IN($mine[]))) | .number] as $with
+      | [$s[] | select(.number != $pr.number and same_directory(.; $pr) and any(.scopes[]; IN($mine[]))) | .number] as $with
       | .belongs_with = $with
       | if $with == [] then . else
           .blockers += ["major split across PRs: take it together with \($with | map("#\(.)") | join(", "))"]
@@ -353,8 +473,7 @@ def split_lockstep:
   | map(. as $pr
       | [$sets[] | select(.number == $pr.number) | . as $x
           | [$sets[] | select(.number != $x.number and .family == $x.family and .to == $x.to
-              and .packages != $x.packages
-              and (.directory == $x.directory or .directory == null or $x.directory == null))] as $o
+              and .packages != $x.packages and same_directory(.; $x))] as $o
           | select(any($o[]; .number | IN(($pr.belongs_with // [])[]) | not))
           | {to: $x.to, packages: ([$x.packages[], $o[].packages[]] | unique), with: ($o | map(.number) | unique)}] as $splits
       | .moves_with = ([$splits[].with[]] | unique)
@@ -389,20 +508,24 @@ def is_app($app): IN($app, "\($app)[bot]", "app/\($app)");
 # Whether kogut may merge a PR with nobody watching: the one tier the owner agreed
 # to on 2026-11-03. A patch to a dev dependency, by the title and by Dependabot's
 # own metadata, from a head commit only Dependabot wrote, past the full cooldown,
-# onto a default branch that is not red. Every reason not to is listed, and
-# whatever cannot be read counts as a reason. A fix for a high alert skips the
-# cooldown in the gate but not here: the cooldown is the only guard this tier has
-# against a hostile release, because nobody reads the prompt. $red names the red
-# workflows of the default branch, without Dependabot's own runs.
-def auto_merge_rule($p; $red):
+# onto a default branch that is not red and whose head CI has judged. Every
+# reason not to is listed, and whatever cannot be read counts as a reason. A fix
+# for a high alert skips the cooldown in the gate but not here: the cooldown is
+# the only guard this tier has against a hostile release, because nobody reads
+# the prompt. $red names the red workflows of the default branch, without
+# Dependabot's own runs, and $head is what head_verdicts says of its head.
+def auto_merge_rule($p; $red; $head):
   (.head_commit.updates) as $u
-  | (.age_days // -1) as $age
+  | (.cooldown.since | if . then days_since else -1 end) as $age
   | ($p.cooldown_days | if type == "number" then . else null end) as $cooldown
   | ($cooldown != null and $age >= $cooldown) as $old_enough
   | ((.blockers // []) | map(select(startswith("younger than") | not))) as $others
   | [
       (if ($p.auto_merge | if type == "object" then .enabled else null end) != true then "auto-merge is off" else empty end),
       (if $red != [] then "the default branch is red: \($red | join(", "))" else empty end),
+      (if $head != null and $head.sha == null then "the default branch's head could not be read" else empty end),
+      (($head.unjudged // []) | if . == [] then empty
+        else "the default branch's head has no CI verdict yet: \(map("\(.name) (\(.state))") | join(", "))" end),
       (if .ready_to_merge == true then empty
        elif $others != [] then "not ready: \($others | join("; "))"
        elif $old_enough then "not ready"
@@ -419,7 +542,8 @@ def auto_merge_rule($p; $red):
       (if (.head_commit.authors | length) > 0 and all(.head_commit.authors[]; is_app("dependabot")) then empty
        else "the head commit is not only Dependabot's" end),
       (if $old_enough then empty
-       else "\($age) day\(if $age == 1 then "" else "s" end) old, and this tier waits the full \($cooldown // "unknown")-day cooldown" end),
+       else (.cooldown | clock_text | if . then "\(.)" else "\($age) day\(if $age == 1 then "" else "s" end) old" end)
+         + ", and this tier waits the full \($cooldown // "unknown")-day cooldown" end),
       (if (.belongs_with // []) == [] then empty
        else "belongs with \(.belongs_with | map("#\(.)") | join(", "))" end)
     ] as $why
@@ -930,7 +1054,8 @@ def startup_signal($r):
         | select($n > 0)
         | $said[:$n] as $streak
         | ([$streak[].head_branch] | unique | length) as $branches
-        | (any($streak[]; .head_branch == $r.repo.default_branch or .event == "pull_request_target")
+        # A fork's own main is no more the default branch than any other branch.
+        | (any($streak[]; (.head_branch == $r.repo.default_branch and .fork != true) or .event == "pull_request_target")
             or $branches >= 2) as $wide
         | ($streak[-1].created_at) as $since
         | {
@@ -1125,11 +1250,14 @@ def findings:
                uncovered: [($serious + $stuck)[] | select(.package | IN($r.alerts.uncovered[])) | .package],
                not_possible: [$r.alerts.not_possible[] | select(.package | IN([($serious + $stuck)[].package][]))]}}
           end),
-      (if $r.hygiene_issues == [] then empty else
-         {key: "hygiene", kind: "hygiene", auto: true,
-          title: "Repository hygiene gaps",
-          facts: {issues: $r.hygiene_issues}}
-       end),
+      # What only this machine or this reading knows is in the report and in no
+      # issue: an issue is public, and nobody can fix it in the repository.
+      (($r.hygiene_issues - $r.hygiene_notes) as $gaps
+        | if $gaps == [] then empty else
+            {key: "hygiene", kind: "hygiene", auto: true,
+             title: "Repository hygiene gaps",
+             facts: {issues: $gaps}}
+          end),
       ($r.runtime | select(.flagged)
         | {key: "runtime:node", kind: "runtime", auto: true,
            title: (if .phase == "eol" then "Runtime: Node \(.line) is past its end of life"
@@ -1184,6 +1312,44 @@ def health($runs):
       latest: ($done[0] // null),
       last_success_at: ($done | map(select(.conclusion == "success")) | first | .created_at?)
     };
+
+# Which workflows have given their verdict on the head of the default branch.
+# ci_failing goes by each workflow's newest verdict, whatever commit it was on:
+# on 16 Dec 2026 flakemetry's head was a merge its own workflow had made, CI was
+# still running there, and main read as green from the commit before, so the
+# next unattended merge could have landed on code nobody had tested.
+# A workflow is asked when every push starts it (`push` is "every" in its file,
+# or the file is unread) and it has run on a push to this branch, or when it was
+# started on the head itself, by a push that matched its paths, by hand or by
+# another workflow. One that only a schedule starts there is not asked, so a
+# nightly run holds nothing back, and neither is one whose run its `if` skipped.
+# Cancelled is no verdict, as in health. GitHub starts nothing on a push made
+# with a workflow's own token, so such a head waits until somebody starts CI
+# there or the next push does. `overdue` is a head six hours old, longer than
+# any workflow here runs. A snapshot from before `push` was read from the files
+# judges nothing (null), and one whose head could not be read says so with `sha`.
+def head_verdicts($active; $runs; $sha; $at):
+  if any($active[]; has("push")) | not then null
+  elif $sha == null then {sha: null, committed_at: null, judged: [], unjudged: [], overdue: false}
+  else
+    [$active[] | select(.path | startswith("dynamic/dependabot/") | not) | . as $w
+      | ($runs[.id | tostring] // []) as $all
+      | [$all[] | select(.head_sha == $sha and .conclusion != "skipped")] as $here
+      | select((any($all[]; .event == "push") and ($w.push == "every" or $w.file == "unread"))
+          or any($here[]; .event != "schedule"))
+      | {name, path, judged: ($w.health.latest != null and $w.health.latest.head_sha == $sha),
+         state: (if any($here[]; .status != "completed") then "running"
+           elif $here == [] then "not started"
+           elif any($here[]; .conclusion == "cancelled") then "cancelled" else "no result" end)}] as $asked
+    | [$asked[] | select(.judged | not) | {name, path, state}] as $unjudged
+    | {
+        sha: $sha,
+        committed_at: $at,
+        judged: [$asked[] | select(.judged) | .name],
+        unjudged: $unjudged,
+        overdue: ($unjudged != [] and $at != null and now_ts - ($at | fromdateiso8601) >= 6 * 3600)
+      }
+  end;
 
 # What kogut may run on GitHub to settle a red workflow on the default branch.
 # Nothing while a run is going. A failed run on the current head may have its
@@ -1241,6 +1407,12 @@ def ci_action($w; $runs; $head_sha; $app; $p):
 # (`file` is "unread") says none of it: each of those is false then, the side
 # that retries a Pages deploy or starts a run its schedule cancels. So nothing
 # runs until a read succeeds. A snapshot from before `file` judges as it did.
+# A workflow whose workflow_dispatch declares inputs (`inputs`) is not started
+# with their defaults: a release workflow can default to a dry run or to a test
+# registry, so the run would pass without the work that failed, and its success
+# on the head would close the finding. `dispatch_with_inputs` then keeps the
+# reason a run is called for, for a run whose input someone names. A snapshot
+# from before `inputs` judges as it did.
 def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
   ci_action($w; $runs; $head_sha; $app; $p) as $action
   | if $w.health.latest.conclusion == "startup_failure" then
@@ -1254,6 +1426,9 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
     elif $action.name == "dispatch" and $w.scheduled == true and $w.cancels == true
       and ($head_at == null or ($head_at | days_since) < 1) then
       {action: null, held: "its schedule can still cover this head and would cancel a run started by hand (cancel-in-progress)"}
+    elif $action.name == "dispatch" and $w.inputs == true then
+      {action: null, held: "its workflow_dispatch takes inputs, and a run with their defaults may not do the same work: it runs again only with an input named",
+       dispatch_with_inputs: {reason: $action.reason}}
     elif $action == null and ($w.dispatchable | not) and fresh_run_reason($w) != null then
       {action: null, held: "\(fresh_run_reason($w)); it has no workflow_dispatch, so it waits for its next run"}
     else {action: $action, held: null} end;
@@ -1277,6 +1452,13 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           + dependabot_command($owner; $r.repo.last_commit_at; $r.workflows // [])]
         | split_majors | split_lockstep | map(.ready_to_merge = (.blockers == []))) as $dependabot
     | runtime_signal($node_schedule) as $runtime
+    # The entries of hygiene_issues that are no gap in the repository: alerts
+    # this run could not read, and a clone missing on this machine, named
+    # without the path to it, since a report goes to a channel.
+    | [
+        (if .alerts.status == "unavailable" then "Dependabot alerts could not be read" else empty end),
+        (if .local_clone.present | not then "no local clone of it (\(.local_clone.path // "" | split("/") | last // "no path set"))" else empty end)
+      ] as $notes
     | {
         name,
         url: .repo.html_url,
@@ -1295,10 +1477,11 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           of_runs: .health.total,
           last_success_at: .health.last_success_at,
           latest_run: (.health.latest | {id, event, conclusion, created_at, url})
-        }],
+        } + ($plan | if .dispatch_with_inputs then {dispatch_with_inputs} else {} end)],
         ci_flaky: [$active[] | select(.health.streak == 0 and .health.failures > 0) | {
           name, path, failures: .health.failures, of_runs: .health.total
         }],
+        ci_head: head_verdicts($active; $r.runs // {}; $r.repo.head_sha; $r.repo.last_commit_at),
         ci_startup: startup_signal($r),
         # GitHub disables a scheduled workflow after 60 days without activity;
         # one the owner disabled stays as it is.
@@ -1312,7 +1495,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
              # Only Dependabot's word on an open alert, raised before that word.
              not_possible: ([($r.alerts.items // [])[] as $a | not_possible_word($a; $not_possible)[]
                | {package, directory}] | unique),
-             not_possible_status: ($r.dependabot_updates.status // null)}),
+             not_possible_status: ($r.dependabot_updates | not_possible_status($r.alerts.items // []))}),
         runtime: $runtime,
         docs: docs_signal($runtime),
         social_preview: social_preview_signal,
@@ -1320,6 +1503,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
         secrets: secrets_signal($p),
         hygiene: {
           required_checks: $required,
+          required_checks_unread: (.required_checks_unread == true),
           auto_merge: .repo.allow_auto_merge,
           delete_branch_on_merge: .repo.delete_branch_on_merge,
           dependabot_config: .dependabot_config,
@@ -1335,18 +1519,19 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
           (if .repo.allow_auto_merge == false then "auto-merge is disabled" else empty end),
           (if .dependabot_config == false then "no .github/dependabot.yml" else empty end),
           (if .alerts.status == "disabled" then "Dependabot alerts are disabled" else empty end),
-          (if .alerts.status == "unavailable" then "Dependabot alerts could not be read" else empty end),
           (if $idle >= $p.inactivity_warn_days then
             "no commits on \(.repo.default_branch) for \($idle) days: GitHub disables scheduled workflows after 60"
           else empty end),
-          (if .local_clone.present | not then "no local clone at \(.local_clone.path)" else empty end),
-          (if .repo.delete_branch_on_merge == false then "merged branches are not deleted" else empty end)
-        ]
+          (if .repo.delete_branch_on_merge == false then "merged branches are not deleted" else empty end),
+          $notes[]
+        ],
+        hygiene_notes: $notes
       }
     | . + {findings: findings}
     | . + {tasks: tasks($r; $owner; $app), features: features($r; $owner; $app; $p)}
     | [.ci_failing[] | select(.path | startswith("dynamic/dependabot/") | not) | .name] as $red
-    | .dependabot_prs |= map(. + {auto_merge: auto_merge_rule($p; $red)})
+    | .ci_head as $head
+    | .dependabot_prs |= map(. + {auto_merge: auto_merge_rule($p; $red; $head)})
   end]
 }
 | .shared_updates = (.repos | shared_updates)

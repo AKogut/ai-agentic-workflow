@@ -14,7 +14,8 @@
 # the owner to dismiss or keep it. A part that could not be read is said and changes
 # nothing. That includes a kogut PR whose commits, reviews and comments could
 # not be read: it is neither kogut's work nor the owner's until a read
-# succeeds. A hold, what auto-merge did today and a kogut PR waiting for the
+# succeeds. A hold, what auto-merge did today, a head of the default branch that
+# CI has given no verdict on for six hours and a kogut PR waiting for the
 # cooldown on what it locks are only said, and do not change the colour. PRs
 # and issues show as numbers, without their titles, docs as their paths and the
 # Node majors they state, and changesets as their packages and bumps, so no
@@ -117,6 +118,9 @@ def report($root):
         list("CI red"; $red | map("[\(.name)](\(.latest_run.url)), \(.failing_streak) in a row"
           + (if (.cause.signature // null) == null then "" else ": \(.cause.kind) (\(.cause.signature))" end))),
         list("Cannot start"; $cannot_start | map("[\(.name)](\(.latest_run.url)), refused \(.streak) in a row since \(.since[0:10])")),
+        line("Head not judged"; if .ci_head.overdue == true then
+          "CI has given no verdict on the head of \($rel_branch) since \(.ci_head.committed_at[0:16] | sub("T"; " ")) UTC: "
+          + (.ci_head.unjudged | map("\(.name) (\(.state))") | join(", ")) + "." else "" end),
         line("Startup failures"; if (.ci_startup.status // "ok") == "unavailable" then "could not be read." else "" end),
         line("Turned off by GitHub"; $disabled | map(.name) | join(", ")),
         line("Alerts"; if $alerts == "" then "" else "[\($alerts)](\(.url)/security/dependabot)" end),
@@ -157,7 +161,7 @@ def report($root):
                  (startswith("**On hold") or startswith("**Auto-merged") or startswith("**In cooldown")
                    or startswith("**kogut PRs in cooldown") or startswith("**kogut PRs not read")
                    or startswith("**Merged branches") or startswith("**Secrets:")
-                   or startswith("**Startup failures:") or . == "**Docs:** could not be read."
+                   or startswith("**Startup failures:") or startswith("**Head not judged:") or . == "**Docs:** could not be read."
                    or . == "**Release:** could not be read."
                    or (startswith("**Node") and $rt.flagged != true)) | not))) == []
              then ["Nothing needs you."] else [] end)

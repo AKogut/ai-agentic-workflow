@@ -77,6 +77,71 @@ check "without cooldown_skip_severity every PR waits the cooldown" \
   "$(jq '.policy |= del(.cooldown_skip_severity)' tests/fixtures/state.json |
     KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 
+# The cooldown from what a PR carries. Each argument is one PR of delta from #80,
+# as a jq object to add to a green one, with the days since it was opened, since
+# its head commit and since npm published each release it newly locks. `undated`
+# is one of which nothing could be dated, and `fix` a group whose undici fixes a
+# high alert.
+aged() {
+  local o prs=""
+  for o in "$@"; do
+    prs="$prs$(jq -cn 'def ago($d): 1793361600 - $d * 86400 | todate;
+      def opened($created; $head): {createdAt: ago($created), head_committed_at: ago($head)};
+      def locks($days; $unread): [$days | to_entries[] | {name: .key, version: "1.0.1", published_at: ago(.value)}]
+        | {new_releases: {lockfiles: ["package-lock.json"], count: length, youngest: max_by(.published_at),
+            recent: [.[] | select(.published_at > ago(3))], unread: $unread}};
+      def undated: {new_releases: {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["no npm release"]}};
+      def fix: {title: "chore(deps): bump the app group in /app/gateway with 2 updates",
+        body: "Updates `undici` from 7.1.0 to 7.1.2\nUpdates `left-pad` from 1.3.0 to 1.3.1"}; '"$o")
+"
+  done
+  jq --argjson prs "$(jq -cs . <<<"$prs")" '(.repos[] | select(.name == "delta") | .prs) |= (
+      (.[] | select(.number == 19)) as $base
+      | [$prs | to_entries[] | $base + {number: (80 + .key), title: "chore(deps-dev): bump a from 1.0.0 to 1.0.1", body: ""} + .value])' \
+    tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+waits='def waits: .repos[] | select(.name == "delta") | .dependabot_prs | map([.in_cooldown, .cooldown_ends, .blockers]);
+  def why($n): pr("delta"; $n).auto_merge.why[] | select(contains("this tier waits"));'
+cd_moved="$(aged 'opened(16; 2) + locks({a: 1, b: 40}; [])' 'opened(16; 0) + locks({a: 9, b: 40}; [])')"
+check "a PR taken to a newer release in place waits from that release, not from the day it was opened" \
+  "$waits"' waits[0] == [true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown: a 1.0.1 came out on 2026-10-29"]]
+     and pr("delta"; 80).cooldown.basis == "release"
+     and ([why(80)] == ["a 1.0.1 came out on 2026-10-29, and this tier waits the full 3-day cooldown"])' "$cd_moved"
+check "a rebase that changes no version does not restart the clock where the releases are dated" \
+  "$waits"' waits[1] == [false, null, []] and pr("delta"; 81).cooldown.since == "2026-10-21T12:00:00Z" and [why(81)] == []' "$cd_moved"
+cd_undated="$(aged 'opened(16; 1) + undated' 'opened(5; 5.01) + undated' 'opened(16; 1) + locks({a: 9}; ["b is not on the npm registry"])' \
+  'opened(16; 2) + locks({a: 1}; ["b is not on the npm registry"])' 'opened(16; 1) + undated + {head_committed_at: null, timeline_unread: true}')"
+check "what cannot be dated waits from the PR's head when that is younger than the PR" \
+  "$waits"' [waits[0, 2]] == [range(2) | [true, "2026-11-01T12:00:00Z",
+       ["younger than the 3-day cooldown: not all it carries could be dated, and its head is from 2026-10-29"]]]
+     and waits[1] == [false, null, []] and [why(80)] == ["not all it carries could be dated, and its head is from 2026-10-29, and this tier waits the full 3-day cooldown"]' "$cd_undated"
+check "and from a release that is younger still, where one was dated" \
+  "$waits"' waits[3][1] == "2026-11-01T12:00:00Z" and pr("delta"; 83).cooldown.basis == "release"' "$cd_undated"
+check "with no date for the head either it is held, with no end named" \
+  "$waits"' waits[4] == [true, null, ["younger than the 3-day cooldown: neither what it carries nor its head could be dated"]]
+     and [why(84)] == ["neither what it carries nor its head could be dated, and this tier waits the full 3-day cooldown"]' "$cd_undated"
+check "a PR opened today waits its three days however old its releases are" \
+  "$waits"' waits == [[true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown"]]] and [why(80)] == ["1 day old, and this tier waits the full 3-day cooldown"]' \
+  "$(aged 'opened(1; 1) + locks({a: 40}; [])')"
+cd_fix="$(aged 'opened(1; 1) + fix + locks({undici: 0.5, "left-pad": 2}; [])' 'opened(1; 1) + fix + locks({undici: 0.5, "left-pad": 9}; [])' \
+  'opened(1; 1) + fix + undated' 'opened(1; 1) + locks({undici: 0.5, c: 2}; []) + {title: "chore(deps): bump undici from 7.1.0 to 7.1.2 in /app/gateway"}')"
+check "a fix for a high alert lifts the cooldown for its package, and the rest of the group still waits" \
+  "$waits"' waits[0] == [true, "2026-10-31T12:00:00Z", ["younger than the 3-day cooldown: left-pad 1.0.1 came out on 2026-10-28"]]
+     and pr("delta"; 80).cooldown.lifted == ["undici"]' "$cd_fix"
+check "a group whose other releases are old enough brings the fix at once, however young the PR is" \
+  "$waits"' waits[1] == [false, null, []] and pr("delta"; 81).ready_to_merge' "$cd_fix"
+check "and waits as any PR does when they cannot be dated" \
+  "$waits"' waits[2] == [true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown"]]' "$cd_fix"
+check "a PR that carries the fix alone skips the cooldown, with whatever it locks besides" \
+  "$waits"' waits[3] == [false, null, []]' "$cd_fix"
+check "the unattended tier waits for the fix's own release too" \
+  "$waits"' [why(81, 83)] == [range(2) | "undici 1.0.1 came out on 2026-10-30, and this tier waits the full 3-day cooldown"]' "$cd_fix"
+check "the digest counts such PRs as in cooldown, and the summary names the real end, or says there is none" \
+  '(.digest[] | select(.name == "delta") | .text | contains("**In cooldown:** 4 PRs"))
+     and (.summary.text | contains("- delta [#80](https://github.com/example/delta/pull/19): free from 2026-11-01 12:00 UTC\n")
+       and contains("- delta [#84](https://github.com/example/delta/pull/19): held until what it carries can be dated"))' \
+  "$(jq -cn --argjson digest "$(jq -c -f scripts/digest.jq <<<"$cd_undated")" --argjson summary "$(jq -c --argjson reports '[]' -f scripts/summary.jq <<<"$cd_undated")" '{$digest, $summary}')"
+
 echo
 echo "commands to Dependabot"
 check "a PR behind the default branch asks for a rebase" \
@@ -273,6 +338,36 @@ check "a digest bump whose tag changed is no digest update" \
 check "a badge quoted below the text Dependabot writes is not read" \
   'pr("delta"; 43) | .semver == null and .digest == null and (.ready_to_merge | not)' "$digest_prs"
 
+# Groups: PR 17 once more, under rows Dependabot writes for an action taken from
+# one commit to another, and titles that count more updates than the body lists.
+group_prs="$(jq '
+  def sha($c): $c * 40;
+  (.repos[] | select(.name == "delta") | .prs) as $prs
+  | ($prs[] | select(.number == 17)) as $base
+  | (.repos[] | select(.name == "delta") | .prs) += [
+      $base + {number: 44, title: "ci(deps): bump the actions group with 2 updates",
+        body: "Updates `actions/checkout` from 7.0.1 to 7.0.2\nUpdates `example/gate` from `\(sha("e"))` to `\(sha("9"))`"},
+      $base + {number: 45, title: "ci(deps): bump the actions group with 2 updates",
+        body: "Updates `actions/checkout` from 7.0.1 to 7.0.2\nUpdates `example/gate` from 4\(sha("e")[1:]) to 9\(sha("a")[1:])"},
+      $base + {number: 46, title: "chore(deps): bump the tools group with 3 updates",
+        body: "Updates `a` from 1.0.0 to 1.0.1\nUpdates `b` from 1.0.0 to 1.0.1"},
+      $base + {number: 47, title: "chore(deps): bump the images group across 3 directories with 1 update",
+        body: "Updates `node` from 26.14.0-slim to 26.15.0-slim\nUpdates `node` from 26.14.0-slim to 26.15.0-slim\nUpdates `node` from 26.13.0-slim to 26.15.0-slim"},
+      $base + {number: 48, title: "ci(deps): bump the actions group with 1 update",
+        body: "Updates `example/gate` from 4\(sha("e")[1:]) to 9\(sha("a")[1:])"},
+      $base + {number: 49, title: "chore(deps): bump the tools group in /app with 2 updates",
+        body: "| Package | From | To |\n| --- | --- | --- |\n| [a](https://x) | `1.0.0` | `1.0.1` |\n| [b](https://x) | `1.0.0` | `1.0.1` |\n"}
+    ]' tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a group with an action taken from one commit to another is not rated by its other rows alone" \
+  '[pr("delta"; 44, 45) | [.ready_to_merge, .semver, .blockers]]
+     == [range(2) | [false, "patch", ["the versions of 1 of the group'"'"'s 2 updates could not be read"]]]' "$group_prs"
+check "nor is one whose body lists fewer updates than its title counts" \
+  'pr("delta"; 46) | .blockers == ["the versions of 1 of the group'"'"'s 3 updates could not be read"]' "$group_prs"
+check "a group read whole is ready, from its table too, and a package in several directories counts once" \
+  '[pr("delta"; 47, 49) | [.ready_to_merge, .blockers]] == [[true, []], [true, []]]' "$group_prs"
+check "a commit that starts with a digit is no version, so a group of them has none to read" \
+  'pr("delta"; 48) | .semver == null and .updates == [] and .blockers == ["no versions in the title or the body"]' "$group_prs"
+
 echo
 echo "majors split across PRs"
 check "PRs that take one npm scope to a new major point at each other" \
@@ -282,6 +377,26 @@ check "neither part of a split major is ready on its own" \
      and .blockers == ["major split across PRs: take it together with #12"]'
 check "a lone major and green patches are not held back" \
   '[pr("delta"; 13, 14) | .belongs_with == [] and .ready_to_merge] == [true, true]'
+# Majors of PR 14, green and past the cooldown, under the titles of one npm scope
+# in two directories, of @types packages, and of a group across two directories.
+majors_of() { # titles, one per PR from #50; the digest of delta with those PRs alone
+  jq --argjson titles "$(jq -cn '$ARGS.positional' --args "$@")" '(.repos[] | select(.name == "delta") | .prs) |= (
+      (.[] | select(.number == 14)) as $base
+      | [$titles | to_entries[] | $base + {number: (50 + .key), title: .value, body: (if .value | test("group") then
+          "Updates `@otel/core` from 2.1.0 to 3.0.0" else "" end)}])' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+check "one scope taken to a new major in two directories is two upgrades, each whole in its own lockfile" \
+  '[pr("delta"; 50, 51) | [.directory, .semver, .belongs_with, .ready_to_merge]]
+     == [["/app", "major", [], true], ["/web", "major", [], true]]' \
+  "$(majors_of 'chore(deps): bump @otel/core from 2.1.0 to 3.0.0 in /app' 'chore(deps): bump @otel/sdk from 2.1.0 to 3.0.0 in /web')"
+check "in one directory it is still one, and a group across several may be the other half" \
+  '[pr("delta"; 50, 51, 52) | .belongs_with] == [[51, 52], [50, 52], [50, 51]]' \
+  "$(majors_of 'chore(deps): bump @otel/api from 2.1.0 to 3.0.0 in /app' 'chore(deps): bump @otel/sdk from 2.1.0 to 3.0.0 in /app' \
+    'chore(deps): bump the otel group across 2 directories with 1 update')"
+check "majors of two @types packages are two upgrades too" \
+  '[pr("delta"; 50, 51) | [.semver, .belongs_with, .ready_to_merge]] == [["major", [], true], ["major", [], true]]' \
+  "$(majors_of 'chore(deps-dev): bump @types/node from 25.1.0 to 26.0.0' 'chore(deps-dev): bump @types/jest from 29.5.0 to 30.0.0')"
 
 echo
 echo "one release split across PRs"
@@ -435,6 +550,19 @@ check "a run too old for GitHub to retry runs again at the head instead" \
   "$(wf epsilon old-head) | .action == {name: \"dispatch\", reason: \"the last run is too old for GitHub to retry\"}"
 check "kogut starts a workflow once per head, and nothing while a run is going" \
   "[$(wf epsilon dispatched), $(wf epsilon running) | .action] == [null, null]"
+takes_inputs="$(jq '(.repos[] | select(.name == "epsilon") | .workflows[]) += {inputs: true}' tests/fixtures/state.json |
+  KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a workflow that takes inputs is not started with their defaults, and the reason for a run is kept for one with an input" \
+  "[$(wf epsilon stale), $(wf epsilon old-head)
+     | .action == null and (.held | startswith(\"its workflow_dispatch takes inputs, and a run with their defaults may not do the same work\"))]
+     == [true, true] and ($(wf epsilon old-head) | .dispatch_with_inputs == {reason: \"the last run is too old for GitHub to retry\"})" \
+  "$takes_inputs"
+check "its failed run on the head is still retried, since a retry keeps the inputs the run had" \
+  "$(wf epsilon flaky) | .action.name == \"rerun\" and .held == null and .dispatch_with_inputs == null" "$takes_inputs"
+check "one that takes none, or a snapshot from before inputs were read, is started as before" \
+  "$(wf epsilon stale) | .action.name == \"dispatch\" and .dispatch_with_inputs == null" \
+  "$(jq '(.repos[] | select(.name == "epsilon") | .workflows[]) += {inputs: false}' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 check "a workflow the owner disabled stays disabled" \
   "$(wf epsilon manual-off) | .state == \"disabled_manually\" and .action == null"
 
@@ -447,7 +575,8 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # collection is that snapshot instead, as signals.jq judges it, and gh lists
 # RW_RUNS as a workflow's runs on a PR's head. RW_COOLDOWN is the cooldown of
 # PR #9, and RW_TIP the commit its branch is on by the time of the dispatch, or
-# "fail" for a tip GitHub does not give.
+# "fail" for a tip GitHub does not give. RW_RED is what the rules say of ios.yml
+# when it is not a plain dispatch.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
 cp -R scripts kogut.config.json "$rw_dir/"
@@ -459,11 +588,13 @@ if [ -n "${RW_SNAPSHOT:-}" ]; then
   KOGUT_NOW=2026-10-30T12:00:00Z jq -f "$(dirname "$0")/signals.jq" "$KOGUT_STATE"
   exit
 fi
+red="${RW_RED:-}"
+[ -n "$red" ] || red='"held": null, "action": {"name": "dispatch", "reason": "the last run was on an older commit"}'
 echo '{"repos": [{"name": "mobile-task-manager-automation",
   "workflows": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "state": "active"}]}]}' >"$KOGUT_STATE"
 echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "default_branch": "main",
-  "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "held": null, "latest_run": {"id": 70},
-    "action": {"name": "dispatch", "reason": "the last run was on an older commit"}}],
+  "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "latest_run": {"id": 70},
+    '"$red"'}],
   "workflows_disabled": [],
   "dependabot_prs": [{"number": 5, "branch": "dependabot/npm_and_yarn/x", "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "checks": "red", "command": null, "retry": null, "timeline_unread": true, "in_cooldown": false}],
@@ -591,6 +722,18 @@ check "one whose cooldown is over is" \
 check "without inputs the body carries only the ref, and the default branch's file is not read" \
   '.status == 0 and (.body | fromjson) == {ref: "main"} and (.gh | contains("/contents/") | not)' \
   "$(rw_run choice.yml dispatch)"
+rw_takes='"action": null, "held": "its workflow_dispatch takes inputs", "dispatch_with_inputs": {"reason": "the last run was on an older commit"}'
+check "a workflow that takes inputs is refused without one, and the refusal says why" \
+  "$refused"' and (.out | contains("the rules call for no action, not dispatch: its workflow_dispatch takes inputs"))' \
+  "$(RW_RED="$rw_takes" rw_run choice.yml dispatch)"
+check "with one named it is started, for the reason the rules keep" \
+  '.[0].status == 0 and (.[0].out | contains("on mobile-task-manager-automation, the last run was on an older commit\ninputs: runner=xcode-27"))
+   and .[1].status == 0 and (.[1].body | fromjson) == {ref: "main", inputs: {runner: "xcode-27"}}' \
+  "$({ RW_RED="$rw_takes" rw_run choice.yml dispatch --input runner=xcode-27 --dry-run
+       RW_RED="$rw_takes" rw_run choice.yml dispatch --input runner=xcode-27; } | jq -cs .)"
+check "an input names no run the rules hold for another reason" \
+  "$refused"' and (.out | contains("the rules call for no action, not dispatch: its file could not be read"))' \
+  "$(RW_RED='"action": null, "held": "its file could not be read"' rw_run choice.yml dispatch --input runner=xcode-27)"
 check "the body is built by jq, so a quote in an option stays inside its value" \
   '.status == 0 and (.body | fromjson) == {ref: "main", inputs: {label: "say \"hi\""}}' \
   "$(rw_run quoted.yml dispatch --input 'label=say "hi"')"
@@ -786,6 +929,9 @@ check "every gap is reported" \
    | ["no required status checks", "auto-merge is disabled", "no .github/dependabot.yml",
       "Dependabot alerts are disabled", "no commits on main for 50 days", "no local clone", "merged branches are not deleted"]
    | all(. as $gap | any($issues[]; startswith($gap)))'
+check "a missing clone is named without the path to it on this machine" \
+  'repo("beta") | .hygiene.local_clone == {path: "/tmp/beta", present: false}
+     and .hygiene_notes == ["no local clone of it (beta)"] and (.hygiene_issues | tostring | contains("/tmp/") | not)'
 check "idleness counts commits on the default branch, not pushes to other branches" \
   'repo("beta") | .hygiene.days_since_commit == 50'
 check "a repository that failed to collect keeps its error and nothing else" \
@@ -834,6 +980,18 @@ check "a file that is really missing is still reported" \
   'repo("beta") | any(.hygiene_issues[]; . == "no .github/dependabot.yml")'
 check "hygiene gaps are one finding, and a well-kept repository has none" \
   '(repo("beta") | any(.findings[]; .key == "hygiene")) and (repo("alpha") | all(.findings[]; .key != "hygiene"))'
+# alpha has no gap. Its clone is missing, or its alerts could not be read.
+only_notes="$(jq -c '(.repos[] | select(.name == "alpha")) |= (.local_clone = {path: "/Users/someone/dev/alpha", present: false} | .alerts = {status: "unavailable", items: []})' tests/fixtures/state.json |
+  KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a missing local clone or an unread alert list is in the report and the digest, and is no finding" \
+  'repo("alpha") | .hygiene_issues == ["Dependabot alerts could not be read", "no local clone of it (alpha)"]
+     and .hygiene_notes == .hygiene_issues and all(.findings[]; .key != "hygiene")' "$only_notes"
+check "the digest says so and stays yellow" \
+  '.[] | select(.name == "alpha") | .text | contains("**Hygiene:** Dependabot alerts could not be read; no local clone of it (alpha)")' \
+  "$(jq -c -f scripts/digest.jq <<<"$only_notes")"
+check "next to a real gap they stay out of the finding, so no path on this machine reaches an issue" \
+  '(repo("beta") | .findings[] | select(.key == "hygiene") | .facts.issues)
+     | length == 6 and all(.[]; startswith("no local clone") | not) and (tostring | contains("/tmp/") | not)'
 check "majors are grouped per npm scope and wait for the model" \
   'repo("delta") | .findings[] | select(.key == "major:@opentelemetry/*")
    | (.auto | not) and (.facts.prs | map(.number)) == [11, 12] and .slug == "major-at-opentelemetry"'
@@ -880,6 +1038,16 @@ check "an issue that already reads right is left alone" \
   '.[] | select(.number == 9) | .action == "keep"' "$kept"
 check "an issue whose finding is gone is closed, saying why" \
   '.[] | select(.number == 8) | .action == "close" and (.comment | contains("no hygiene gaps are left"))' "$kept"
+# alpha without a gap again, with one of the settings the gaps come from unread.
+hygiene_kept() { # a jq change to alpha's raw state; what the plan does with the open hygiene issue
+  local d
+  d="$(jq "(.repos[] | select(.name == \"alpha\")) |= ($1)" tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+  signals="$d" plan alpha "$existing" '{}' | jq -c '[.[] | select(.number == 8) | .action]'
+}
+check "an open hygiene issue is kept while a setting it depends on could not be read" \
+  'map(.[]) == ["keep", "keep", "keep", "keep", "keep"]' \
+  "$({ hygiene_kept '.required_checks_unread = true'; hygiene_kept '.alerts = {status: "unavailable", items: []}'; hygiene_kept '.dependabot_config = null'
+    hygiene_kept '.repo.allow_auto_merge = null'; hygiene_kept '.repo.delete_branch_on_merge = null'; } | jq -cs .)"
 check "an issue without a kogut key is never touched" \
   'all(.[]; .number != 10)' "$kept"
 
@@ -1101,6 +1269,9 @@ su_check "refusals on one PR's branch alone are that PR's business" \
   'w("pr") | .streak == 2 and .branches == 1 and .scope == "branch" and (.flagged | not)'
 su_check "refusals on two branches are the repository's, even with no start in the runs read" \
   'w("two") | .scope == "repository" and .flagged and .last_started_at == null'
+su_check "a refusal from a fork's own main is one branch's, not the default branch's" \
+  '(w("weekly") | .scope == "branch" and (.flagged | not)) and (w("auto-merge") | .flagged)' \
+  "$(jq -c '(.repos[0].startup.runs[][] | select(.head_branch == "main")) += {fork: true}' "$su_fixture" | su_signals)"
 su_check "a workflow that started after its refusals is not listed" \
   '[.repos[0].ci_startup.workflows[].path] | index(".github/workflows/again.yml") == null'
 su_check "one refusal on the default branch is a finding once it is a day old, and not before" \
@@ -1282,6 +1453,18 @@ check "comments count from when they were written, commands among them" \
   "$p_repo"' p("alpha") | .kogut.comments == 2 and .kogut.commands == 1' "$progress"
 check "the owner's merges split into kogut's fixes, Dependabot's and their own" \
   "$p_repo"' p("alpha") | .owner | {merged, kogut_fixes, dependabot, own} == {merged: 3, kogut_fixes: 1, dependabot: 1, own: 1}' "$progress"
+by_automation="$(jq -c '.merged += [{number: 90, title: "chore: bump the image", url: "https://github.com/example/beta/pull/90", state: "MERGED",
+    createdAt: "2026-10-28T09:00:00Z", closedAt: "2026-10-28T10:00:00Z", mergedAt: "2026-10-28T10:00:00Z",
+    repository: {name: "beta"}, author: {login: "github-actions"}, mergedBy: {login: "github-actions"}}]' tests/fixtures/progress.json)"
+check "a PR the repository's own automation merged is counted apart from kogut's and the owner's" \
+  "$p_repo"' (p("beta") | .automation.merged == 1 and .kogut.merged == 0 and .owner.merged == 0
+       and .links.automation_merged == ["https://github.com/example/beta/pull/90"])
+     and p("alpha").automation.merged == 0 and .totals.automation.merged == 1 and .totals.owner.merged == 3' \
+  "$(jq -c --arg format json -f scripts/progress.jq <<<"$by_automation")"
+check "the report says so, and says nothing of it when there is none" \
+  '(.[0] | contains("\n\nThe repositories'"'"' own automation merged 1 PR as github-actions[bot]: beta 1.\n\n| Repository"))
+     and (.[1] | contains("own automation") | not)' \
+  "$(jq -n --arg a "$(jq -r --arg format markdown -f scripts/progress.jq <<<"$by_automation")" --arg b "$report" '[$a, $b]')"
 check "commands under the owner's login count in the window, and only whole commands from the owner" \
   "$p_repo"' p("alpha") | .owner.dependabot_commands == 2 and .links.dependabot_commands == ["o1", "o2"]' "$progress"
 check "commands under the owner's login never count as kogut's" \
@@ -1295,7 +1478,7 @@ check "no commands, no sentence about them" \
 check "alerts closed in the window and open now are counted by severity" \
   "$p_repo"' p("alpha") | .alerts.fixed == {high: 1, critical: 1} and .alerts.open == {critical: 1, high: 2}' "$progress"
 check "the PRs and issues behind the numbers come with their links" \
-  "$p_repo"' p("alpha") | .links == {kogut_merged: ["https://github.com/example/alpha/pull/20"],
+  "$p_repo"' p("alpha") | .links == {kogut_merged: ["https://github.com/example/alpha/pull/20"], automation_merged: [],
      fix_prs: ["https://github.com/example/alpha/pull/1", "https://github.com/example/alpha/pull/2", "https://github.com/example/alpha/pull/3"],
      issues: ["https://github.com/example/alpha/issues/10", "https://github.com/example/alpha/issues/11"],
      dependabot_commands: ["o1", "o2"]}' "$progress"
@@ -1660,6 +1843,58 @@ check "a red default branch keeps every PR waiting" \
    | (.eligible | not) and .why == ["the default branch is red: Nightly"]' "$am"
 check "a red run of Dependabot's own does not" \
   '.repos[] | select(.name == "own-red") | .dependabot_prs[0].auto_merge.eligible' "$am"
+# The repository "clean" with workflows of its own, each with the kind of push
+# that starts it and its runs, newest first, as [event, status, conclusion, commit]:
+# "head" is the head of main, from 2026-10-29T00:00:00Z.
+am_head() {
+  jq --argjson w "$(jq -cn "$1")" '(.repos[] | select(.name == "clean")) |= (.repo.head_sha as $sha
+      | .workflows = [$w | to_entries[] | {id: (.key + 1), name: .value.name, path: ".github/workflows/\(.value.name).yml",
+          state: "active", file: "ok", push: .value.push} + (.value.over // {})]
+      | .runs = ([$w | to_entries[] | {key: (.key + 1 | tostring), value: [.value.runs | to_entries[]
+          | {id: .key, event: .value[0], status: .value[1], conclusion: .value[2], run_attempt: 1,
+             created_at: "2026-10-29T0\(9 - .key):00:00Z", head_sha: (if .value[3] == "head" then $sha else "b" * 40 end),
+             url: "u", triggered_by: "x"}]}] | from_entries))' "$am_fixture" | KOGUT_NOW="${2:-2026-10-30T12:00:00Z}" jq -f scripts/signals.jq
+}
+am_unjudged="$(am_head '[
+  {name: "ci", push: "every", runs: [["workflow_dispatch", "in_progress", null, "head"], ["push", "completed", "success", "old"]]},
+  {name: "images", push: "every", runs: [["push", "completed", "cancelled", "head"], ["push", "completed", "success", "old"]]},
+  {name: "lint", push: "every", runs: [["push", "completed", "success", "head"]]},
+  {name: "scan", push: "every", runs: [["push", "completed", "success", "old"]]},
+  {name: "unread", push: null, over: {file: "unread"}, runs: [["push", "completed", "success", "old"]]}]')"
+check "a head CI has not judged keeps every PR waiting: a run still going, a cancelled one, or none" \
+  "$am_helpers"' am(1) == {eligible: false, why: ["the default branch'"'"'s head has no CI verdict yet: ci (running), images (cancelled), scan (not started), unread (not started)"]}
+     and (repo("clean") | .ci_failing == [] and .ci_head.judged == ["lint"]
+       and (.ci_head.unjudged | map(.state)) == ["running", "cancelled", "not started", "not started"])' "$am_unjudged"
+check "the gate itself is unchanged, and nothing about the head is a finding" \
+  'repo("clean") | (.dependabot_prs[] | select(.number == 1) | .ready_to_merge) and all(.findings[]; .kind | startswith("ci") | not)' "$am_unjudged"
+check "a schedule, a push to other paths, a skipped run or a push to a tag asks for no verdict on the head" \
+  "$am_helpers"' am(1).eligible and (repo("clean") | .ci_head.unjudged == [] and .ci_head.judged == ["paths-here"])' \
+  "$(am_head '[
+    {name: "nightly", push: null, runs: [["schedule", "in_progress", null, "head"], ["schedule", "completed", "success", "old"]]},
+    {name: "docs", push: "paths", runs: [["push", "completed", "success", "old"]]},
+    {name: "comments", push: null, runs: [["issue_comment", "completed", "skipped", "head"]]},
+    {name: "release", push: "every", runs: [["workflow_dispatch", "completed", "success", "old"]]},
+    {name: "paths-here", push: "paths", runs: [["push", "completed", "success", "head"]]}]')"
+check "a push that matched the paths, or a run started by hand, does ask for one" \
+  "$am_helpers"' (am(1).eligible | not) and (repo("clean") | .ci_head.unjudged | map(.name)) == ["docs", "release"]' \
+  "$(am_head '[
+    {name: "docs", push: "paths", runs: [["push", "queued", null, "head"], ["push", "completed", "success", "old"]]},
+    {name: "release", push: null, runs: [["workflow_dispatch", "completed", "cancelled", "head"]]}]')"
+check "a snapshot from before push was read from the files judges as it did" \
+  "$am_helpers"' am(1).eligible and repo("clean").ci_head == null' \
+  "$(jq '(.repos[] | select(.name == "clean")) |= (.workflows = [{id: 1, name: "ci", path: ".github/workflows/ci.yml", state: "active"}]
+      | .runs = {"1": [{id: 1, event: "push", status: "in_progress", conclusion: null, created_at: "2026-10-29T09:00:00Z", head_sha: .repo.head_sha, url: "u"}]})' "$am_fixture" |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a head that could not be read keeps every PR waiting too" \
+  "$am_helpers"' am(1) == {eligible: false, why: ["the default branch'"'"'s head could not be read"]}' \
+  "$(jq '(.repos[] | select(.name == "clean")) |= (.repo.head_sha = null | .workflows = [{id: 1, name: "ci", path: ".github/workflows/ci.yml",
+      state: "active", push: "every"}])' "$am_fixture" | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+head_digest='[.[] | select(.name == "clean") | {status, line: (.text | split("\n") | map(select(startswith("**Head not judged:**"))))}]'
+check "the digest says so once the head is six hours old, and the colour stays" \
+  '.[0][0].line == [] and .[1][0].line == ["**Head not judged:** CI has given no verdict on the head of main since 2026-10-29 00:00 UTC: ci (running)."]
+     and .[0][0].status == .[1][0].status and .[2][0].line == []' \
+  "$(ci='[{"name": "ci", "push": "every", "runs": [["push", "in_progress", null, "head"], ["push", "completed", "success", "old"]]}]'
+    { am_head "$ci" 2026-10-29T05:59:00Z; am_head "$ci" 2026-10-29T06:00:00Z; echo "$am"; } | jq -c -f scripts/digest.jq | jq -c "$head_digest" | jq -s .)"
 am_off() { jq "$1" "$am_fixture" | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq; }
 check "enabled: false merges nothing" \
   '.repos[0].dependabot_prs[0].auto_merge | (.eligible | not) and .why == ["auto-merge is off"]' \
@@ -3198,6 +3433,10 @@ case "$*" in
   *"/contents/.github/workflows/"*)
     if [ -n "${FAKE_WORKFLOW_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
     jq -er '.responses.workflow_file // empty' "$FIXTURE" || refuse 404 "Not Found" ;;
+  *"/contents/"*"-lock."*"?ref="*)
+    if [ -n "${FAKE_LOCK_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
+    ref="$(sed -E 's/.*\?ref=([0-9a-f]+).*/\1/' <<<"$*")"
+    jq -ec --arg r "$ref" '.responses.lockfiles[$r] // empty' "$FIXTURE" || refuse 404 "Not Found" ;;
   *"/contents/"*) refuse 404 "Not Found" ;;
   *"/commits/"*) answer commit ;;
   *"refs(refPrefix"*) answer refs ;;
@@ -3218,7 +3457,19 @@ case "$*" in
   *) refuse 404 "Not Found" ;;
 esac
 EOF
-chmod +x "$ra_dir/bin/gh"
+# npm's registry, as releases.sh asks it: the packages of .responses.npm, each a
+# map of versions to dates, and 404 for any other.
+cat >"$ra_dir/bin/curl" <<'EOF'
+#!/bin/bash
+out="" prev=""
+for arg in "$@"; do
+  [ "$prev" != -o ] || out="$arg"
+  prev="$arg"
+done
+echo "npm ${prev##*/}" >>"$GH_LOG"
+if jq -ec --arg n "${prev##*/}" '.responses.npm[$n] // empty | {time: ., versions: .}' "$FIXTURE" >"$out"; then printf 200; else printf 404; fi
+EOF
+chmod +x "$ra_dir/bin/gh" "$ra_dir/bin/curl"
 # ra_collect <config> [refuse]: collects flakemetry; the outcome is {status, state, log, err}.
 ra_collect() {
   local status=0
@@ -3323,6 +3574,21 @@ check "documents that cannot be read leave the docs unavailable, and the preview
 check "without README, CONTRIBUTING or docs/ nothing is read, and there is nothing to judge" \
   "$nc_calls"' .state.repos[0].docs == {status: "ok", files: [], read: 0, skipped: 0} and calls("isBinary") == []' \
   "$(nc_collect '.responses.docs_list.data.repository |= (.readme = null | .contributing = null | .docs = null)')"
+# Runs GitHub lists under main by the branch's name, some from a fork's own main.
+nc_fork='def run($id; $by; $c): {id: $id, event: (if $by == "fork" then "pull_request" else "push" end), status: "completed", conclusion: $c,
+    created_at: (1794000000 + $id * 60 | todate), run_attempt: 1, head_sha: ("1" * 40), html_url: "u\($id)",
+    repository: {full_name: "example/flakemetry"}, head_repository: {full_name: "\(if $by == "fork" then "stranger" else "example" end)/flakemetry"}};'
+nc_forks="$({ nc_collect "$nc_fork"' .responses.runs = {workflow_runs: [run(3; "fork"; "failure"), run(2; "fork"; "failure"), run(1; "own"; "success")]}'
+  nc_collect "$nc_fork"' .responses.runs = {workflow_runs: [run(3; "fork"; "success"), run(2; "own"; "failure"), run(1; "own"; "failure")]}'
+  nc_collect "$nc_fork"' .responses.runs = {workflow_runs: ([range(40; 2; -1) | run(.; "fork"; "success")] + [run(2; "own"; "failure"), run(1; "own"; "failure")])}'
+  } | jq -cs .)"
+check "a run from a fork's own main neither makes the default branch red nor hides that it is" \
+  '[.[] | .repos[0].ci_failing | map([.name, .failing_streak, .latest_run.id])] == [[], [["CI", 2, 2]], [["CI", 2, 2]]]' \
+  "$(jq -c '.[].state' <<<"$nc_forks" | while IFS= read -r s; do
+    KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
+  done | jq -cs .)"
+check "a longer page is read only when a fork's runs took places on a full one" \
+  '[.[] | [.log[] | select(contains("/workflows/1/runs?branch=")) | capture("per_page=(?<n>[0-9]+)").n]] == [["30"], ["30"], ["30", "100"]]' "$nc_forks"
 # The workflow red on the head of main, with its file read whole, not on main
 # (404), or not read at all (502). The file deploys to Pages.
 nc_red='.responses.runs = {workflow_runs: [{id: 60, event: "push", status: "completed", conclusion: "failure",
@@ -3344,6 +3610,26 @@ check "so a Pages workflow whose file could not be read is neither retried nor s
   "$(for s in "$nc_read" "$nc_missing" "$nc_unread"; do
     jq '.state' <<<"$s" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq
   done | jq -cs .)"
+# How a push starts the workflow, in the forms GitHub takes for it.
+nc_push="$(for f in 'on: push\n' 'on: [pull_request, push]\n' 'on:\n  - push\n' \
+  'on:\n  push:\n    branches: [main] # paths: none\n  pull_request:\n    paths: [src/**]\njobs:\n  push:\n    paths: x\n' \
+  'on:\n  schedule:\n    - cron: \"0 3 * * *\"\n  push:\n    branches: [main]\n    paths-ignore:\n      - docs/**\n' 'on: {push: {paths: [src/**]}}\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\njobs:\n  push:\n    runs-on: x\n'; do
+  nc_collect "$nc_red"' | .responses.workflow_file = "'"$f"'"'
+done | jq -cs .)"
+check "collect.sh records whether every push starts a workflow, only some paths, or none" \
+  '[.[].state.repos[0].workflows[0].push] == ["every", "every", "every", "every", "paths", "paths", null]' "$nc_push"
+# What the file's workflow_dispatch declares: nothing, an input, inputs in a
+# form dispatch-inputs.awk does not read, and such a form in a file without any.
+nc_inputs="$(for f in 'on:\n  workflow_dispatch:\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      dry-run:\n        type: boolean\n        default: true\n' \
+  'on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options: [testpypi, pypi]\n' \
+  '\"on\": [workflow_dispatch]\n' 'on: [push]\nenv:\n  inputs: none\n'; do
+  nc_collect "$nc_red"' | .responses.workflow_file = "'"$f"'"'
+done | jq -cs .)"
+check "collect.sh records whether a workflow started by hand takes inputs, and one it cannot read with certainty does" \
+  '[.[].state.repos[0].workflows[0] | [.dispatchable, .inputs]]
+     == [[true, false], [true, true], [true, true], [true, false], [false, false]]' "$nc_inputs"
 check "GitHub's own dynamic workflows have no file, and none is requested" \
   "$nc_calls"' (.state.repos[0].workflows[0] | .file == "missing" and .dispatchable == false) and calls("/contents/dynamic/") == []' \
   "$(nc_collect '.responses.workflows.workflows[0].path = "dynamic/dependabot/dependabot-updates"')"
@@ -3378,6 +3664,25 @@ check "a group whose table names none of its packages leaves the reading partial
 check "and no name from a table reaches the snapshot, nor the packages in the workflow's cause" \
   'all(.[]; (tostring | contains("outsider") | not)
      and .repos[0].workflows[0].cause == {kind: "dependabot", signature: "security-update-not-possible"})' "$nc_np_states"
+# A full page of Dependabot's runs, the oldest from 2026-11-02, and medium alerts
+# from before and after it; then one run fewer, which is all there are.
+nc_np_full='.responses.workflows = {workflows: [{id: 7, name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active"}]}
+  | .responses.runs = {workflow_runs: [range(100; 0; -1) | {id: ., status: "completed", conclusion: "success",
+      created_at: (1793577600 + . * 3600 | todate), run_attempt: 1, html_url: "u\(.)", display_title: "npm_and_yarn in / for zod - Update #\(.)"}]}
+  | .responses.alerts = [{number: 1, created_at: "2026-11-05T00:00:00Z", html_url: "a1", dependency: {manifest_path: "package-lock.json", package: {name: "glob"}},
+      security_advisory: {severity: "medium", summary: "s"}, security_vulnerability: {first_patched_version: null, vulnerable_version_range: "< 2"}}]'
+nc_np_read="$({ nc_collect "$nc_np_full"' | .responses.alerts[0].created_at = "2026-10-20T00:00:00Z"'; nc_collect "$nc_np_full"
+  nc_collect "$nc_np_full"' | .responses.alerts[0].created_at = "2026-10-20T00:00:00Z" | .responses.runs.workflow_runs |= .[:99]'; } | jq -cs .)"
+check "collect.sh reads 100 of Dependabot's runs, keeps run_window of them, and says how far back a full page goes" \
+  '(.[0].log | [.[] | select(contains("/workflows/7/runs?"))] | length == 1 and (.[0] | contains("per_page=100")))
+     and (.[0].state.repos[0] | (.runs["7"] | length) == 30
+       and .dependabot_updates == {status: "ok", not_possible: [], oldest_run_at: "2026-11-02T01:00:00Z"})
+     and (.[2].state.repos[0].dependabot_updates | has("oldest_run_at") | not)' "$nc_np_read"
+check "an open alert older than the oldest run read leaves Dependabot's word on it partial, and no other does" \
+  '[.[] | .repos[0].alerts.not_possible_status] == ["partial", "ok", "ok"]' \
+  "$(jq -c '.[].state' <<<"$nc_np_read" | while IFS= read -r s; do
+    KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
+  done | jq -cs .)"
 nc_dep='.responses.prs = [{number: 5, title: "chore(deps-dev): bump vitest from 5.1.1 to 5.1.2", body: "",
     author: {login: "app/dependabot"}, isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE",
     mergeStateStatus: "BEHIND", statusCheckRollup: [], headRefName: "dependabot/npm_and_yarn/vitest-5.1.2",
@@ -3396,6 +3701,40 @@ check "and only a PR whose timeline was read gets its command" \
   "$(jq -c '.[]' <<<"$nc_timeline" | while IFS= read -r s; do
     KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
   done | jq -cs .)"
+# Dependabot's PRs and what they lock: #1 and #2 change one lockfile from one
+# base, #3 a lockfile and a script, #4 a workflow, and #5 a lockfile in which
+# npm does not know a release.
+nc_carried='def lock($p): {lockfileVersion: 3, packages: ($p | with_entries(.key |= "node_modules/" + .) | map_values({version: .}))};
+  def open($n; $files): {number: $n, author: {login: "dependabot"}, baseRefOid: ("a" * 40), files: {totalCount: ($files | length),
+    nodes: [$files[] | {path: ., changeType: "MODIFIED"}]}, commits: {nodes: [{commit: {committedDate: "2026-11-11T00:00:00Z", message: "Bump",
+    authors: {nodes: [{user: {login: "dependabot[bot]"}}]}}}]}, comments: {nodes: []}};
+  .responses.prs = [range(1; 6) | {number: ., title: "chore(deps-dev): bump vite from 8.3.7 to 8.3.8", body: "", author: {login: "app/dependabot"},
+    isDraft: false, createdAt: "2026-10-01T00:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [],
+    headRefName: "dependabot/npm_and_yarn/x-\(.)", headRefOid: ("\(.)" * 40), baseRefName: "main", url: "https://github.com/example/flakemetry/pull/\(.)"}]
+  | .responses.pulls.data.repository.pullRequests.nodes = [open(1; ["package.json", "package-lock.json"]), open(2; ["package-lock.json"]),
+      open(3; ["package-lock.json", "build.js"]), open(4; [".github/workflows/ci.yml"]), open(5; ["package-lock.json"])]
+  | .responses.lockfiles = ({("a" * 40): {vite: "8.3.7", qs: "6.1.0"}, ("1" * 40): {vite: "8.3.8", rolldown: "1.2.19", qs: "6.1.0"},
+      ("2" * 40): {vite: "8.3.8", qs: "6.1.0"}, ("3" * 40): {vite: "8.3.8"}, ("5" * 40): {vite: "8.3.8", gone: "1.0.0"}} | map_values(lock(.)))
+  | .responses.npm = {vite: {"8.3.8": "2026-10-20T00:00:00.000Z"}, rolldown: {"1.2.19": "2026-11-11T08:00:00.000Z"}}'
+nc_locks="$(KOGUT_NOW=2026-11-12T12:00:00Z nc_collect "$nc_carried")"
+nc_locks_failed="$(FAKE_LOCK_FAIL=yes nc_collect "$nc_carried")"
+check "collect.sh dates every release an npm PR of Dependabot's newly locks, the ones its title does not name too" \
+  '[.state.repos[0].prs[] | select(.number == (1, 2)) | .new_releases | [.lockfiles, .count, .youngest.name, (.recent | map(.name)), .unread]]
+     == [[["package-lock.json"], 2, "rolldown", ["rolldown"], []], [["package-lock.json"], 1, "vite", [], []]]' "$nc_locks"
+check "a lockfile of the base is read once and npm asked once per package, and nothing is read for a PR that is not only npm's" \
+  "$nc_calls"' (calls("package-lock.json?ref=" + "a" * 40) | length) == 1 and (calls("package-lock.json?ref=") | length) == 4
+     and (calls("npm ") | sort) == ["npm gone", "npm rolldown", "npm vite"]
+     and ([.state.repos[0].prs[] | select(.number == (3, 4)) | .new_releases | [.lockfiles, .unread]]
+       == [range(2) | [[], ["what it carries is not only npm releases, or could not be read"]]])
+     and (.state.repos[0].prs | all(.[]; has("files") or has("base_sha") | not))' "$nc_locks"
+check "so a release out since the PR was opened holds it, an undated one sends it to its head, and one of age holds nothing" \
+  '.repos[0].dependabot_prs | map([.number, .in_cooldown, .cooldown.basis, .cooldown_ends])
+     == [[1, true, "release", "2026-11-14T08:00:00Z"], [2, false, "release", null], [3, true, "head", "2026-11-14T00:00:00Z"],
+         [4, true, "head", "2026-11-14T00:00:00Z"], [5, true, "head", "2026-11-14T00:00:00Z"]]' \
+  "$(jq '.state' <<<"$nc_locks" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq)"
+check "a lockfile that could not be read is undated, never empty" \
+  '[.state.repos[0].prs[] | select(.number == (1, 2, 5)) | .new_releases | .count == 0 and (.unread[0] | startswith("package-lock.json could not be read at the"))]
+     == [true, true, true]' "$nc_locks_failed"
 # Twelve open kogut PRs, more than a list that carries their timelines may hold,
 # each red on a failed run of CI, whose file on main is read whole. The twelfth
 # has a follow-up commit and the owner's review after it.
