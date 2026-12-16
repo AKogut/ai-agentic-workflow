@@ -301,21 +301,91 @@ kogut_owned() {
     head -n 1 || true
 }
 
+# What a skill's or a command's own file says about tools and hooks, from the
+# file on stdin: the lines of its frontmatter under allowed-tools, which run
+# without asking while the skill is active, disallowed-tools and hooks. YAML can
+# spell a key in ways this does not read (quoted, escaped, in a flow mapping,
+# merged in), so any line at the margin that is not a plain "key:" is kept as
+# well, with what follows it: the rule below then refuses a spelling it does not
+# know instead of missing it. Any other plain key is dropped with its value. It
+# reads to the end, so what feeds it never sees a closed pipe.
+kogut_skill_grants() {
+  LC_ALL=C tr '\r\000' '[\n*]' | LC_ALL=C awk '
+    NR == 1 { sub(/^\357\273\277/, "") }
+    over || /^[ \t]*$/ { next }
+    !inside { if (/^---/) inside = keep = 1; else over = 1; next }
+    $0 == "---" { over = 1; next }
+    /^#/ && !begun { next }
+    { begun = 1 }
+    /^[A-Za-z0-9_-]+[ \t]*:([ \t]|$)/ { keep = ($0 ~ /^(allowed-tools|disallowed-tools|hooks)[ \t]*:/); if (keep) print; next }
+    !/^([ \t#]|-([ \t]|$))/ { keep = 1 }
+    keep { print }'
+}
+
+# Says how the change to the paths on stdin changes what a skill may do, for the
+# first one that does, or says nothing. A skill goes to review like any fix, but
+# its frontmatter can let tools run without asking and set hooks, and so can a
+# command's in .claude/commands/. There are two more ways in: a link there, whose
+# files go by names no rule looks at, and a .claude-plugin/ in a skill, which
+# Claude Code then loads as a plugin with hooks, agents and MCP servers of its
+# own, so every file of such a skill counts. A SKILL.md counts wherever it is,
+# because a link or a plugin can lead to it. Arguments: the worktree, and what
+# its staged change is measured from. Fails when a side of it cannot be read.
+kogut_skill_change() {
+  local worktree="$1" from="$2" files links plugins path lower plugin side object type said before after
+  files="$(LC_ALL=C grep -Ei '(^|/)(\.claude/(skills|commands)(/.*)?|skill\.md)$')" || [ $? = 1 ] || return 1
+  [ -n "$files" ] || return 0
+  # Whatever is not a plain file: a link, or a submodule.
+  links="$(kogut_paths "$worktree" ls-files -s | LC_ALL=C awk '!/^100/ { sub(/^[^\t]*\t/, ""); print }')" || return 1
+  plugins="$({ kogut_paths "$worktree" ls-tree -r --name-only "$from" && kogut_paths "$worktree" ls-files; } |
+    LC_ALL=C tr '[:upper:]' '[:lower:]' |
+    LC_ALL=C sed -nE 's,^((.*/)?\.claude/skills/.+)/\.claude-plugin(/.*)?$,\1,p' | LC_ALL=C sort -u)" || return 1
+  while IFS= read -r path; do
+    if LC_ALL=C grep -Fxq -- "$path" <<<"$links"; then
+      echo "the fix changes $path, a link that puts other files in the place of a skill"
+      return 0
+    fi
+    lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$path")" || return 1
+    while IFS= read -r plugin; do
+      [ -n "$plugin" ] && [ "${lower#"$plugin"/}" != "$lower" ] || continue
+      echo "the fix changes $path, in a skill that is a plugin, with hooks and agents of its own"
+      return 0
+    done <<<"$plugins"
+    [[ "$lower" == *.md ]] || continue
+    before="" after=""
+    for side in "$from" :0; do
+      object="$(git -C "$worktree" rev-parse -q --verify "$side:$path")" || [ $? = 1 ] || return 1
+      [ -n "$object" ] || continue
+      type="$(git -C "$worktree" cat-file -t "$object")" || return 1
+      [ "$type" = blob ] || continue
+      said="$(git -C "$worktree" cat-file blob "$object" | kogut_skill_grants)" || return 1
+      if [ "$side" = :0 ]; then after="$said"; else before="$said"; fi
+    done
+    if [ "$before" != "$after" ]; then
+      echo "the fix changes the allowed-tools or hooks of $path"
+      return 0
+    fi
+  done <<<"$files"
+}
+
 # Stages everything in a fix's worktree and checks it. The change must not be
 # empty, and it may touch .github/workflows/ only when $2 is true: a workflow
 # on a branch runs with the repository's secrets before review, so the owner
-# should see that flag in the prompt. It never touches what kogut_owned below
-# names. Then the changed lines and the text ($3) are scanned with gitleaks. The
-# change is measured from the worktree's HEAD, or from $4 when a refresh merged
-# the PR's base into the worktree: then it is what the PR holds against that
-# base, because the base's own changes are not the fix's to answer for.
+# should see that flag in the prompt. It never touches what kogut_owned names,
+# nor a skill in a way kogut_skill_change names. Then the changed lines and the
+# text ($3) are scanned with gitleaks. The change is measured from the worktree's
+# HEAD, or from $4 when a refresh merged the PR's base into the worktree: then it
+# is what the PR holds against that base, because the base's own changes are not
+# the fix's to answer for.
 kogut_stage() {
-  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed added owned leftover
+  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed added owned skill leftover
   git -C "$worktree" add -A
   changed="$(kogut_paths "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
   owned="$(kogut_owned <<<"$changed")"
   [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
+  skill="$(kogut_skill_change "$worktree" "$from" <<<"$changed")" || die "could not read the skills the fix changes"
+  [ -z "$skill" ] || die "$skill: what an agent may run is the owner's to set, by hand"
   # A copy that a merge tool, patch or an editor leaves beside a file is never
   # part of a fix: flakemetry #584 shipped a 339-line apps/docs/guide/cli.md.orig
   # that way. Deleting one is allowed, since that is how such a copy goes away.
