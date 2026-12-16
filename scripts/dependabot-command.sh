@@ -64,15 +64,19 @@ if [ "$dry_run" = true ]; then
   exit 0
 fi
 
-read -r id url < <(gh api -X POST "repos/$full/issues/$pr/comments" \
-  -f body="@dependabot $command" --jq '"\(.id) \(.html_url)"') || true
-[ -n "${id:-}" ] || die "$repo #$pr: the comment was not posted"
+# The status is checked, and so is the id: gh prints GitHub's error where the
+# answer goes, and its first word once passed for the id of a posted comment.
+posted="$(gh api -X POST "repos/$full/issues/$pr/comments" \
+  -f body="@dependabot $command" --jq '"\(.id) \(.html_url)"')" || die "$repo #$pr: the comment was not posted"
+read -r id url <<<"$posted"
+[[ "$id" =~ ^[0-9]+$ ]] || die "$repo #$pr: GitHub's answer names no comment: see whether it is on the PR before asking again"
 echo "asked: @dependabot $command on $repo #$pr as $owner ($reason): $url"
 
 for _ in 1 2 3 4 5 6; do
   sleep 5
+  # The command is out by now, so a read that fails is only no answer yet.
   seen="$(gh api "repos/$full/issues/comments/$id/reactions" \
-    --jq '[.[] | select(.user.login == "dependabot[bot]" and .content == "+1")] | length')"
+    --jq '[.[] | select(.user.login == "dependabot[bot]" and .content == "+1")] | length')" || continue
   if [ "$seen" -gt 0 ]; then
     echo "Dependabot acknowledged the command"
     exit 0

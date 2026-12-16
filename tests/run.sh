@@ -724,6 +724,60 @@ ${form%|*}" | jq -c --arg why "${form##*|}" '. + {why: $why}')"
 done
 
 echo
+echo "dependabot-command.sh: what GitHub answers"
+# dependabot-command.sh in a copy, where the rules call for a rebase of PR #3.
+# gh answers the comment as DC_POST says and the reactions as DC_SEEN says, with
+# GitHub's error on stdout when it fails, as gh prints it, and no wait is real.
+dc_dir="$(mktemp -d)"
+mkdir "$dc_dir/bin"
+cp -R scripts kogut.config.json "$dc_dir/"
+cat >"$dc_dir/scripts/collect.sh" <<'EOF'
+#!/usr/bin/env bash
+echo '{"repos": [{"name": "flakemetry", "error": null, "dependabot_prs": [{"number": 3, "title": "bump x",
+  "command": {"name": "rebase", "reason": "behind"}}]}]}'
+EOF
+cat >"$dc_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+refuse() { echo '{"message": "Resource not accessible", "status": "403"}'; echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1; }
+case "$*" in
+  "api user "*) jq -r .owner "$DC_DIR/kogut.config.json" ;;
+  *"-X POST repos/"*"/issues/3/comments "*)
+    case "${DC_POST:-ok}" in
+      refused) refuse ;;
+      odd) echo 'null null' ;;
+      *) echo "77 https://github.test/c/77" ;;
+    esac ;;
+  *"/issues/comments/77/reactions "*)
+    echo read >>"$DC_DIR/reads"
+    [ "$(wc -l <"$DC_DIR/reads")" -gt "${DC_FAILS:-0}" ] || refuse
+    echo 1 ;;
+  *) echo "gh: unexpected $*" >&2; exit 1 ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\n' >"$dc_dir/bin/sleep"
+chmod +x "$dc_dir/bin/gh" "$dc_dir/bin/sleep" "$dc_dir/scripts/collect.sh"
+dc_run() { # the status and output of the command in the copy, as JSON
+  local status=0 out
+  rm -f "$dc_dir/reads"
+  out="$(env -u GH_TOKEN DC_DIR="$dc_dir" KOGUT_HOLD_FILE=/nonexistent PATH="$dc_dir/bin:$PATH" \
+    "$dc_dir/scripts/dependabot-command.sh" flakemetry 3 rebase 2>&1)" || status=$?
+  jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
+}
+check "a comment that went out is named, with Dependabot's thumbs-up" \
+  '.status == 0 and (.out | contains("asked: @dependabot rebase on flakemetry #3") and contains("https://github.test/c/77")
+     and contains("Dependabot acknowledged the command"))' "$(dc_run)"
+check "a comment GitHub refused is reported as not posted, never as asked" \
+  '.status == 1 and (.out | contains("flakemetry #3: the comment was not posted") and (contains("asked:") | not))' \
+  "$(DC_POST=refused dc_run)"
+check "an answer without a numeric id is no comment" \
+  '.status == 1 and (.out | contains("flakemetry #3: GitHub'"'"'s answer names no comment") and (contains("asked:") | not))' \
+  "$(DC_POST=odd dc_run)"
+check "a read of the thumbs-up that fails is tried again, since the command is out" \
+  '.status == 0 and (.out | contains("asked: @dependabot rebase") and contains("Dependabot acknowledged the command"))' \
+  "$(DC_FAILS=1 dc_run)"
+rm -rf "$dc_dir"
+
+echo
 echo "hygiene"
 check "a well-kept repository has no hygiene issues" \
   'repo("alpha") | .hygiene_issues == []'
@@ -1745,6 +1799,54 @@ for i in $(seq 1 31); do echo x >"$size_dir/f$i.txt"; done
 git -C "$size_dir" add -A
 check "too many files are refused" 'contains("changes 32 files")' "$(size_of)"
 rm -rf "$size_dir"
+
+# What lib.sh asks GitHub about an issue, with the reads that match RD_FAIL
+# failing as gh fails: GitHub's error on stdout, after a first page of comments.
+# The helpers are called as the scripts call them, inside $(...).
+rd_dir="$(mktemp -d)"
+mkdir "$rd_dir/bin"
+cat >"$rd_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"/comments?"*) echo '{"author": {"login": "kogut-agent[bot]"}, "createdAt": "2026-11-01T10:00:00Z", "body": "the first plan"}' ;;
+esac
+# shellcheck disable=SC2254 # RD_FAIL is a pattern
+case "$*" in
+  $RD_FAIL) echo '{"message": "Server Error", "status": "502"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+esac
+case "$*" in
+  "api repos/"*"/issues/4") echo '{"state": "open", "labels": [{"name": "kogut-task"}, {"name": "kogut-feature"}], "user": {"login": "x"}, "body": ""}' ;;
+  "pr list "*) echo '[]' ;;
+esac
+EOF
+chmod +x "$rd_dir/bin/gh"
+jq '.repos = [{name: "flakemetry", path: "/nonexistent"}]' kogut.config.json >"$rd_dir/config.json"
+read_of() { # the pattern of the read that fails, then the helper and its arguments
+  RD_FAIL="$1" RD_CONFIG="$rd_dir/config.json" PATH="$rd_dir/bin:$PATH" bash -c 'set -euo pipefail
+    source scripts/lib.sh; KOGUT_CONFIG="$RD_CONFIG"; got="$("$@")"; echo "went on: $got"' _ "${@:2}" 2>&1 | jq -Rs .
+}
+check "an issue GitHub did not give is not taken for a closed one" \
+  'contains("#4 could not be read: try again") and (contains("is not open") or contains("went on") | not)' \
+  "$(read_of '*/issues/4' kogut_task_check o/flakemetry 4)"
+check "nor are its events taken for a label somebody else added" \
+  'contains("who labelled #4 could not be read: try again") and (contains("not by the owner") or contains("went on") | not)' \
+  "$(read_of '*/events?*' kogut_task_check o/flakemetry 4)"
+check "a feature request GitHub did not give is not taken for a closed one" \
+  'contains("#4 could not be read: try again") and (contains("is not open") or contains("went on") | not)' \
+  "$(read_of '*/issues/4' kogut_feature_state o/flakemetry flakemetry 4)"
+check "and its state is not told from part of its comments" \
+  'contains("the comments on #4 could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of '*/comments?*' kogut_feature_state o/flakemetry flakemetry 4)"
+check "nor without its events" \
+  'contains("who labelled #4 could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of '*/events?*' kogut_feature_state o/flakemetry flakemetry 4)"
+check "nor without the PRs that may build it already" \
+  'contains("open PRs could not be read: try again") and (contains("went on") | not)' \
+  "$(read_of 'pr list *' kogut_feature_state o/flakemetry flakemetry 4)"
+check "a default branch nobody could tell stops the script, and is not an empty name" \
+  'contains("the default branch of flakemetry could not be read") and (contains("went on") | not)' \
+  "$(read_of 'repo view *' kogut_default_branch flakemetry)"
+rm -rf "$rd_dir"
 
 echo
 echo "agents: the plan"
@@ -3683,6 +3785,7 @@ body=""
 [ "$input" = false ] || body="$(cat)"
 case "$method $path" in
   "GET repos/"*"/compare/"*)
+    [ "${RF_COMPARE:-}" != fail ] || { echo '{"message": "Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
     spec="${path##*/compare/}"
     base="${spec%%...*}" branch="${spec##*...}"
     if [ "$(g rev-parse "refs/heads/$branch")" = "$base" ]; then out '{"status": "identical"}'
@@ -3756,6 +3859,10 @@ check "a second parent that is not on the base branch is refused, and the branch
   '.status != 0 and (.out | contains("'"${rf_other:0:7}"' is not on main; start again")) and .branch == "'"$rf_pr"'"' \
   "$(jq -c --arg b "$(rf_o rev-parse refs/heads/kogut/vite)" '. + {branch: $b}' <<<"$rf_refused")"
 cp "$rf_dir/marker" "$rf_wt.pr"
+check "a comparison GitHub did not answer says so, and does not call the base a stranger" \
+  '.status != 0 and (.out | contains("could not compare '"${rf_base:0:7}"' with main on GitHub: nothing was sent, try again")
+     and (contains("is not on main") | not))' \
+  "$(RF_COMPARE=fail rf_run update-fix-pr.sh flakemetry vite --dry-run)"
 check "the owner is shown what the PR holds against the base, not what the base brought in" \
   '.status == 0 and (.out | contains("follow-up 1 of 3 on https://github.test/flakemetry/pull/7")
      and contains("refresh: a merge of main at '"${rf_base:0:7}"'; the files below are all the PR holds against it")
@@ -4111,6 +4218,11 @@ check "a token carries the permissions named, for one repository" \
   '.status == 0 and .out == "test-token"
      and (.log | contains("{\"repositories\":[\"flakemetry\"],\"permissions\":{\"issues\":\"write\"}}"))' \
   "$(at_run flakemetry '{"issues":"write"}')"
+echo 'not a key' >"$at_dir/not-a-key"
+check "a key openssl cannot sign with stops there, rather than give a token without a signature" \
+  'contains("openssl could not sign") and (contains("went on") | not)' \
+  "$(KOGUT_APP_KEY="$at_dir/not-a-key" bash -c 'set -euo pipefail
+    source scripts/lib.sh; jwt="$(kogut_app_jwt)" || exit 1; echo "went on: ${#jwt}"' 2>&1 | jq -Rs .)"
 check "every script names the permissions its token needs" \
   '. == ""' "$({ grep -nE 'kogut_app_token "\$[a-z_]+"[[:space:]]*(2>[^)]*)?\)' scripts/*.sh || true; } | jq -Rs .)"
 rm -rf "$at_dir"

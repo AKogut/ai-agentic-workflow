@@ -109,8 +109,11 @@ said="$(jq -r --arg spoke "$spoke" '[.[] | select(.at > $spoke) | "\(.what) at \
 if [ -n "$base" ]; then
   [ "$(jq -r '.baseRefName' <<<"$pr")" = "$base_branch" ] || die "#$number no longer targets $base_branch; start again"
   # The second parent must be a commit of the PR's base branch as GitHub has it
-  # now, so a refresh brings in that branch and nothing else.
-  case "$(gh api "repos/$full/compare/$base...$base_branch" --jq .status)" in
+  # now, so a refresh brings in that branch and nothing else. Read first: inside
+  # case "$(…)" a request that failed would say the commit is not there.
+  compared="$(gh api "repos/$full/compare/$base...$base_branch" --jq .status)" ||
+    die "could not compare ${base:0:7} with $base_branch on GitHub: nothing was sent, try again"
+  case "$compared" in
     identical | ahead) ;;
     *) die "${base:0:7} is not on $base_branch; start again" ;;
   esac
