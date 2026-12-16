@@ -115,6 +115,32 @@ kogut_main_root() {
 }
 KOGUT_HOME="$(kogut_main_root)"
 
+# Links a worktree of kogut's own to the main working copy's .kogut, so a path
+# written relative to the worktree, such as .kogut/outbox/<repo>.md, is the one
+# the scripts read. Claude Code makes that link only in the worktrees that
+# `claude --worktree` creates (worktree.symlinkDirectories), not in the ones its
+# desktop app creates. A fix of this repository is a worktree of it too, under
+# .kogut/fixes/, and gets no link: it holds the fix and nothing else. Whatever
+# is there already is left alone, with a warning, and no failure here stops a
+# script.
+kogut_link_home() {
+  local link="$KOGUT_ROOT/.kogut" home="$KOGUT_HOME/.kogut"
+  [ ! "$KOGUT_ROOT" -ef "$KOGUT_HOME" ] || return 0
+  case "$KOGUT_ROOT/" in */.kogut/fixes/*) return 0 ;; esac
+  mkdir -p "$home" 2>/dev/null || true
+  [ ! "$link" -ef "$home" ] || return 0
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    echo "kogut: warning: $link is not a link to $home, which the scripts use: move what it holds there and remove it" >&2
+    return 0
+  fi
+  # With -n, a link that another script made in the meantime makes ln fail,
+  # rather than put a second link inside .kogut.
+  ln -sn "$home" "$link" 2>/dev/null || true
+  [ "$link" -ef "$home" ] ||
+    echo "kogut: warning: could not link $link to $home: the scripts do not see what is written there" >&2
+}
+kogut_link_home
+
 # Local clone of a configured repository. A path that starts with ~ is under the
 # home directory and one that starts with / is as written. Any other path is
 # relative to kogut's main working copy, so one config fits every machine that

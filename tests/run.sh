@@ -3807,9 +3807,37 @@ printf 'DISCORD_WEBHOOK_RESTFUL_BOOKER_API_TESTING=y\n' >"$wt_dir/.env"
 check "and notify.sh reads only the main working copy's .env, never one in the worktree" '. == "flakemetry\n"' \
   "$(bash -c 'cd "$1" && ./scripts/notify.sh --channels 2>&1' _ "$wt_dir" | jq -Rs .)"
 rm "$wt_dir/.env"
-ln -s "$home_dir/main/.kogut" "$wt_dir/.kogut"
+# Nothing but the scripts above ran in this worktree, so the link is lib.sh's own.
+link_of() { # sourcing lib.sh in a worktree: its status, what it says and what .kogut is there
+  local status=0 out link="$1/.kogut" is=missing
+  out="$(home_of "$1" 2>&1)" || status=$?
+  if [ -L "$link" ]; then is="a link to $(readlink "$link")"; elif [ -e "$link" ]; then is="left as it was"; fi
+  jq -cn --argjson status "$status" --arg out "$out" --arg is "$is" '{$status, $out, $is}'
+}
+check "a worktree gets its link to .kogut from the first script that runs there, with nothing to say" \
+  '. == {status: 0, out: "'"$home_dir"'/main", is: "a link to '"$home_dir"'/main/.kogut"}' "$(link_of "$wt_dir")"
+check "and a later one puts no second link inside it" '. == ["fixes"]' \
+  "$(find "$home_dir/main/.kogut" -mindepth 1 -maxdepth 1 -exec basename {} \; | jq -R . | jq -s .)"
 check "the link to .kogut in a worktree, and the worktree itself, stay out of git" '. == ""' \
   "$({ git -C "$wt_dir" status --porcelain; git -C "$home_dir/main" status --porcelain; } | jq -Rs .)"
+check "the main working copy's own .kogut is no link" '.status == 0 and .is == "left as it was"' "$(link_of "$home_dir/main")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.kogut/fixes/ai-agentic-workflow/a-fix"
+check "a fix of this repository is a worktree of it too, and gets none" \
+  '.status == 0 and .is == "missing" and .out == "'"$home_dir"'/main"' \
+  "$(link_of "$home_dir/main/.kogut/fixes/ai-agentic-workflow/a-fix")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/real"
+mkdir "$home_dir/main/.claude/worktrees/real/.kogut"
+check "a directory that is there already stays, with a warning that the scripts look elsewhere" \
+  '.status == 0 and .is == "left as it was"
+   and (.out | contains("kogut: warning: '"$home_dir"'/main/.claude/worktrees/real/.kogut is not a link to '"$home_dir"'/main/.kogut, which the scripts use"))' \
+  "$(link_of "$home_dir/main/.claude/worktrees/real")"
+git -C "$home_dir/main" worktree add -q --detach "$home_dir/main/.claude/worktrees/stuck"
+mkdir "$home_dir/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$home_dir/bin/ln"
+chmod +x "$home_dir/bin/ln"
+check "a link that cannot be made is a warning, and the script goes on" \
+  '.status == 0 and .is == "missing" and (.out | contains("kogut: warning: could not link") and endswith("/main"))' \
+  "$(PATH="$home_dir/bin:$PATH" link_of "$home_dir/main/.claude/worktrees/stuck")"
 rm -rf "$home_dir"
 check "every Claude worktree links .kogut, so the model and the scripts use one place" \
   '.worktree.symlinkDirectories == [".kogut"]' "$(cat .claude/settings.json)"
