@@ -71,10 +71,12 @@ Most of these rules are enforced in code, and the rest are the owner's decisions
 
 **Merging**
 
-- A Dependabot PR that fixes a critical or high alert (`policy.cooldown_skip_severity`) skips the cooldown and no other blocker. A group across several directories names none, so it neither fixes nor covers an alert (10).
+- A Dependabot PR's cooldown counts from the youngest release it newly locks, or from the day it was opened when that is later. What cannot be dated (an action, an image, a failed read) goes by the head commit, and with no date for that either the PR is held (54).
+- A fix for a critical or high alert (`policy.cooldown_skip_severity`) lifts the cooldown for the packages that fix it and no other blocker; the rest of its group waits (10, 54). A group across several directories names none, so it neither fixes nor covers an alert (10).
+- A group with an update whose versions could not be read is blocked, however small its other updates are (54).
 - A major is a merge call of its own, with `--major` (4). An image moved to a new digest of the same tag merges without it, but an action or a submodule moved from one commit to another stays blocked, since that can be any code (49).
 - Two PRs that take one package family to one version hold each other, so neither lands half a release (40).
-- The unattended tier takes no digest and no security update, and one PR per repository a day, the cap the owner set (19, 49).
+- The unattended tier takes no digest and no security update, and one PR per repository a day, the cap the owner set (19, 49). It waits until CI has judged the default branch's head (54).
 - A command to Dependabot goes out once per head commit, and only the one `signals.jq` names (11).
 
 **Alerts**
@@ -87,7 +89,7 @@ Most of these rules are enforced in code, and the rest are the owner's decisions
 
 - A failed run is retried once, and only when `signals.jq` names it. Never retried: a `credentials` cause, a workflow that deploys to Pages, on the default branch or on a PR, since a retry uploads a second artifact, and a workflow GitHub refuses to start, which is not dispatched either (13, 21, 35, 36, 41, 46). A workflow the owner disabled stays disabled (13).
 - A run on a PR's branch has the repository's secrets. The PR must be past its cooldown, for a kogut PR the one on what its lockfiles lock, a PR that changes `.github/workflows/` needs `--workflows`, and `policy.pr_run_limit` caps the runs per head (13, 54).
-- A dispatch takes only a choice input that the workflow file declares at the ref it starts, with a value the file lists (43).
+- A dispatch takes only a choice input that the workflow file declares at the ref it starts, with a value the file lists (43). On the default branch a workflow that takes inputs is started only with one of them named, never with its defaults alone: a dry run by default would pass and close the finding (54).
 
 **Changing code**
 
@@ -99,7 +101,7 @@ Most of these rules are enforced in code, and the rest are the owner's decisions
 
 **Issues and agents**
 
-- One issue per finding, under the `key` from `signals.jq`. `issues.sh` closes it only when a fresh collection no longer has the finding (6).
+- One issue per finding, under the `key` from `signals.jq`. `issues.sh` closes it only when a fresh collection no longer has the finding (6). What only this machine or this reading knows, such as a clone missing here, is `hygiene_notes`: in the report, never in an issue (54).
 - `agent-plan.jq` decides which agents start: one writer per repository, at most `policy.parallel_agents` fixers per run, none in a repository on hold. Agents read and prepare, and only the main session acts (22, 30, 31).
 - A diagnosis or an upgrade verdict is a claim the main session checks first. A recorded verdict is used again for `policy.verdict_days`, while the same PRs carry the same update (31, 39).
 

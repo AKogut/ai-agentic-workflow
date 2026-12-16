@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/AKogut/ai-agentic-workflow/actions/workflows/ci.yml"><img src="https://github.com/AKogut/ai-agentic-workflow/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="./tests/run.sh"><img src="https://img.shields.io/badge/policy_checks-600%2B-brightgreen.svg" alt="Policy checks: 600+"></a>
+  <a href="./tests/run.sh"><img src="https://img.shields.io/badge/policy_checks-1000%2B-brightgreen.svg" alt="Policy checks: 1000+"></a>
   <a href="https://docs.claude.com/en/docs/claude-code/overview"><img src="https://img.shields.io/badge/built_with-Claude_Code-D97757?logo=claude&logoColor=white" alt="Built with Claude Code"></a>
   <a href="./scripts"><img src="https://img.shields.io/badge/shell-bash_%2B_jq-4EAA25?logo=gnubash&logoColor=white" alt="Shell: bash + jq"></a>
   <a href="./.gitleaks.toml"><img src="https://img.shields.io/badge/secrets-gitleaks-blue.svg" alt="Secrets: gitleaks"></a>
@@ -36,7 +36,7 @@
 
 What kogut did from 30 Oct to 15 Dec 2026, as counted by `/kogut progress`:
 
-| **104** | **105** | **48** | **64** | **903** |
+| **104** | **105** | **48** | **64** | **1003** |
 |:---:|:---:|:---:|:---:|:---:|
 | Dependabot PRs merged | fix and feature PRs opened, 104 merged on my approval | issues filed, 24 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
@@ -95,7 +95,7 @@ flowchart LR
 ```
 
 1. **Collect.** [`collect.sh`](scripts/collect.sh) reads every watched repository with `gh` in about 25 seconds, without a model: open PRs and their checks, each workflow's run history, the workflows GitHub refuses to start on any branch, required checks, Dependabot alerts, the age of Actions secrets, the Node pin, the Node versions the docs state, reduced to numbers, whether the social preview is older than its page, and the changesets or the changes since the latest release that wait to ship.
-2. **Decide.** [`signals.jq`](scripts/signals.jq) reduces that state to signals, and the merge gate lives there. A Dependabot PR is ready only when every required check has passed, it is mergeable, it is not behind its base, it is past a three-day cooldown and no other Dependabot PR carries part of the same release (`vitest` in one, `@vitest/coverage-v8` in another). A fix for a critical or high alert skips the cooldown.
+2. **Decide.** [`signals.jq`](scripts/signals.jq) reduces that state to signals, and the merge gate lives there. A Dependabot PR is ready only when every required check has passed, it is mergeable, it is not behind its base, everything it newly locks is past a three-day cooldown and no other Dependabot PR carries part of the same release (`vitest` in one, `@vitest/coverage-v8` in another). A fix for a critical or high alert skips the cooldown, and the rest of its group does not.
 3. **Judge.** The model works only where judgement is needed. For a major bump it reads the release notes and searches the code for what changed. For a red workflow it reads the failure, classifies the cause as external, regression, dependency, infra or flaky, and proposes the smallest fix. Agents do this reading in parallel, one per red workflow and one per upgrade.
 4. **Act.** Every write goes through a script that checks the rules again. [`merge-dependabot.sh`](scripts/merge-dependabot.sh) merges only what the gate calls ready, pinned to the commit it judged and never with `--admin`. [`run-workflow.sh`](scripts/run-workflow.sh) retries, restarts or re-enables a workflow where the rules say so, and retries the failed run of a red Dependabot PR once per head. A permission hook approves each call and refuses a short critical list.
 5. **Remember.** [`issues.sh`](scripts/issues.sh) keeps one GitHub issue per finding, under a stable key. A run updates the issue instead of opening a duplicate, and closes it once the finding is gone, so the issue list is kogut's memory between runs.
@@ -293,8 +293,8 @@ Every action kogut takes is one of these calls, and the others prepare one or on
 | `merge-dependabot.sh <repo> <pr> [<pr> ...] [--major] [--head <sha>]` | Merges Dependabot PRs of one repository, each only if the gate in `signals.jq` calls it ready, pinned to the commit that was judged. A major needs `--major` and a call of its own. Never `--admin` |
 | `auto-merge.sh` | The unattended tier, run by the daily job: patches to direct dev dependencies past the cooldown, at most one per repository per day |
 | `dependabot-command.sh <repo> <pr> <rebase\|recreate>` | Posts `@dependabot rebase` or `recreate` where the rules name it, once per head commit. Under my login, because Dependabot refuses an App |
-| `run-workflow.sh <repo> <workflow file> <rerun\|dispatch\|enable>` | Retries a red workflow's failed jobs, starts it at the current head, or turns a disabled one back on, as `action` in the signals says |
-| `run-workflow.sh <repo> <workflow file> dispatch --pr <n>` | Runs a workflow on the branch of a Dependabot or kogut PR, for a check the PR does not get. A Dependabot PR must be past its cooldown |
+| `run-workflow.sh <repo> <workflow file> <rerun\|dispatch\|enable>` | Retries a red workflow's failed jobs, starts it at the current head, or turns a disabled one back on, as `action` in the signals says. One that takes inputs starts only with an `--input` |
+| `run-workflow.sh <repo> <workflow file> dispatch --pr <n>` | Runs a workflow on the branch of a Dependabot or kogut PR, for a check the PR does not get. The PR must be past its cooldown |
 | `run-workflow.sh <repo> <workflow file> dispatch [--pr <n>] --input <name>=<value>` | Passes an input to either dispatch, only a choice input the workflow file declares at the ref it starts, with a value among the options it lists. `--input` may be given once per input |
 | `run-workflow.sh <repo> <workflow file> rerun --pr <n>` | Retries the failed run of a red PR of Dependabot's or kogut's, only a run `retry` names and only once per head, and never one of a workflow that deploys to Pages |
 | `issues.sh [repo ...]` | Opens, updates and closes kogut's issues, one per finding |
@@ -349,7 +349,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 
 ```sh
 git config core.hooksPath .githooks   # gitleaks scans every commit
-./tests/run.sh                        # 600+ policy checks
+./tests/run.sh                        # 1000+ policy checks
 ./tests/guard.sh                      # the guard's rules
 shellcheck scripts/*.sh tests/*.sh .githooks/pre-commit .claude/hooks/*.sh
 ```
