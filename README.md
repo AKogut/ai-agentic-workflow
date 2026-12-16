@@ -364,7 +364,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
 | [SKILL.md](.claude/skills/kogut/SKILL.md) | The procedure the model follows when `/kogut` runs |
 | [SECURITY.md](SECURITY.md) | The threat table: each risk and the control that answers it |
 | [docs/design-decisions.md](docs/design-decisions.md) | Every design decision and the reason for it |
-| [docs/history.md](docs/history.md) | Every capability in order, with what led to it |
+| [docs/history.md](docs/history.md) | Why each rule exists, by number |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup and the rules a change is reviewed against |
 
 ## The portfolio it maintains
