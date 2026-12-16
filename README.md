@@ -54,7 +54,7 @@ Over the same weeks 483 Dependabot alerts were closed across the seven repositor
 
 ## Why
 
-Six portfolio repositories, 64 workflows and a weekly stream of Dependabot PRs are more upkeep than one person keeps up with by hand. The costly failures are the quiet ones:
+Seven repositories, 64 workflows and a weekly stream of Dependabot PRs are more upkeep than one person keeps up with by hand. The costly failures are the quiet ones:
 
 - a scheduled workflow that GitHub switched off
 - a nightly report that has been red for a week
@@ -162,12 +162,12 @@ flowchart LR
 kogut reads text written by strangers. Dependabot copies upstream release notes into its PRs verbatim, and CI logs can contain anything. The design assumes that text is hostile.
 
 - **Least privilege.** [`.claude/settings.json`](.claude/settings.json) allows only read-only commands and the kogut scripts. Merges, PRs, issue changes, `git push`, a `gh api` call that writes and a `curl` that sends data are `ask` rules: my permission hook approves them for the main session, denies them to kogut's agents, and refuses a short critical list outright (a force-push, a deleted repository, secrets, `--admin`, a lifted hold). Repository edits and `gh pr merge --admin` are denied. The model calls no other host itself: registry lookups go through [`registry.sh`](scripts/registry.sh), which fixes the host and checks the package name.
-- **Its own identity.** The GitHub App can write code, PRs, issues and workflow files in the repositories it watches, and nothing else. A script that writes refuses to run without the App's token rather than fall back to mine, and each token carries only what its one action needs: `issues: write` to file an issue, `contents` and `pull_requests` to merge, `workflows` only when the change touches a workflow. Reads can use a read-only App token too, as an opt-in.
+- **Its own identity.** The GitHub App can write code, PRs, issues and workflow files, run workflows and dismiss Dependabot alerts in the repositories it watches, and nothing else. A script that writes refuses to run without the App's token rather than fall back to mine, and each token carries only what its one action needs: `issues: write` to file an issue, `contents` and `pull_requests` to merge, `workflows` only when the change touches a workflow. Reads can use a read-only App token too, as an opt-in.
 - **A guard on every call.** A hook, [`guard.sh`](.claude/hooks/guard.sh), reads each command and path before it runs, in every Claude Code session in this repository, kogut's agents included. It refuses anything that would show the model a secret (`.env`, the App's key, `gh`'s token, SSH keys, the keychain, the environment), mint a token in the model's shell, or send a `gh api` read to another host, and it turns any edit of the permission rules, or of itself, into a prompt my permission hook refuses. [Tests](tests/guard.sh) cover each rule.
 - **Policy in code.** The model can hold a PR back but cannot merge past a blocker, and the rules are covered by [tests](tests/run.sh).
 - **Secrets stay local.** Discord webhooks live in a gitignored `.env` the model may not read, and the App's private key lives outside the repository with mode 600. [`notify.sh`](scripts/notify.sh) never prints a URL.
 - **Updates never run locally.** Dependabot branches run only in GitHub's CI. A lockfile is regenerated in lockfile-only mode: no `node_modules`, no lifecycle scripts, no pnpmfile hooks.
-- **A stop switch.** [`hold.sh`](scripts/hold.sh) makes every script that writes refuse a repository, and a switch that cannot be read holds them all.
+- **A stop switch.** [`hold.sh`](scripts/hold.sh) makes every script that writes refuse a repository, and a switch that cannot be read holds them all. It stops kogut and nothing else: since 16 Dec 2026 flakemetry merges its own routine Dependabot updates with a daily workflow of its own, on hold or not.
 - **`main` is protected.** Pull requests only, squash merges, and CI must pass first: lint, policy tests, the guard's tests and a gitleaks scan of the full history. Every portfolio repository uses the same ruleset.
 - **Pinned actions.** Every action in the portfolio's CI is pinned to a full commit SHA, so a moved tag never reaches a runner, and a CI run from an outside contributor waits for my approval.
 
@@ -199,18 +199,31 @@ The full list, grouped by theme, is in [docs/design-decisions.md](docs/design-de
 
 ## Getting started
 
-Requires [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an authenticated [`gh`](https://cli.github.com/), `jq`, `curl`, `openssl` and [`gitleaks`](https://github.com/gitleaks/gitleaks), plus `npm` and the `pnpm` version a repository's `packageManager` names, for lockfile fixes.
+Requires [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), an authenticated [`gh`](https://cli.github.com/), `jq`, `curl`, `openssl` and [`gitleaks`](https://github.com/gitleaks/gitleaks), plus, for lockfile fixes, `npm`, the Node release each repository pins and the `pnpm` version its `packageManager` names.
 
 ```sh
 git clone https://github.com/AKogut/ai-agentic-workflow.git && cd ai-agentic-workflow
+```
+
+The committed [`kogut.config.json`](kogut.config.json) is the one I run, so change it before you go on:
+
+- `owner` and `repos`, each with the path of a local clone, which kogut reads the code from;
+- `app.slug` and `app.homepage`, since the name of a GitHub App is unique and `kogut-agent` is taken;
+- `app.id` to `null`. While it holds an id, `app.sh` says the App is already registered and stops;
+- `policy.feature.repos` and `policy.release_ignore`, which name my repositories.
+
+Then:
+
+```sh
 cp .env.example .env              # one Discord webhook per repository, and one for the summary if wanted
 ./scripts/notify.sh --check       # checks every webhook without posting
-./scripts/app.sh manifest         # registers the GitHub App kogut acts as
+./scripts/app.sh manifest         # opens the form that registers the GitHub App kogut acts as
+./scripts/app.sh convert <code>   # stores the App, with the code GitHub redirects back with
 ./scripts/app.sh check            # once it is installed: a token for every repository
 claude                            # then run /kogut analyze
 ```
 
-The watched repositories, their local clones and the policy numbers are in [`kogut.config.json`](kogut.config.json). An App registered by hand is stored with `./scripts/app.sh import <id>`.
+An App registered by hand is stored with `./scripts/app.sh import <id>`.
 
 Every command is described under [Commands](#commands). To run kogut from any directory:
 
@@ -263,7 +276,7 @@ I steer kogut on GitHub with labels, and only a label I added counts.
 | `./scripts/hold.sh off [repo ...]` | Lifts a hold. Only I run it: the permission hook refuses it to a session |
 | `./scripts/hold.sh status [repo ...]` | Shows what is on hold and why |
 | `./scripts/digest-schedule.sh install [HH:MM]` | Puts the daily job on launchd, at 09:00 by default, with a catch-up at login and every hour |
-| `./scripts/digest-schedule.sh run` | Runs the daily job once, now, even if it ran today |
+| `./scripts/digest-schedule.sh run` | Runs the daily job once, now, even if it ran today. It works only while the job is installed: otherwise run `./scripts/daily.sh` |
 | `./scripts/digest-schedule.sh status` | Shows whether the job is installed and when it last ran |
 | `./scripts/digest-schedule.sh uninstall` | Takes the job off launchd |
 | `./scripts/daily.sh [--catch-up HH:MM]` | The daily job itself: the unattended merges, then the digest, with no model. I run it by hand |
@@ -273,7 +286,7 @@ I steer kogut on GitHub with labels, and only a label I added counts.
 
 ### Scripts kogut runs
 
-Every action kogut takes is one of these calls. Each checks the rules again before it writes, writes as `kogut-agent[bot]` unless it says otherwise, refuses a repository on hold, and takes `--dry-run` to print what it would do.
+Every action kogut takes is one of these calls, and the others prepare one or only read. Each script that writes on GitHub checks the rules again first, writes as `kogut-agent[bot]` unless it says otherwise, refuses a repository on hold, and takes `--dry-run` to print what it would do.
 
 | Command | What it does |
 |---|---|
@@ -338,7 +351,7 @@ kogut.config.json             watched repositories, policy numbers, and whom kog
 git config core.hooksPath .githooks   # gitleaks scans every commit
 ./tests/run.sh                        # 600+ policy checks
 ./tests/guard.sh                      # the guard's rules
-shellcheck scripts/*.sh tests/*.sh .claude/hooks/*.sh
+shellcheck scripts/*.sh tests/*.sh .githooks/pre-commit .claude/hooks/*.sh
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
@@ -365,7 +378,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
 | [restful-booker-api-testing](https://github.com/AKogut/restful-booker-api-testing) | API test automation for a Spring Boot microservices system, with Zod contract validation and property-based tests |
 | [ai-agentic-workflow](https://github.com/AKogut/ai-agentic-workflow) | kogut itself, watched like the others. No kogut PR may change what an agent is allowed to run |
 
-Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenance mode, and kogut builds no features into its own policy code.
+Features and ideas go to the five that `policy.feature.repos` names. I keep `ephemeral-k8s-test-envs` to maintenance only, and kogut builds no features into its own policy code.
 
 ## Milestones
 
@@ -376,12 +389,12 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Discord:** a channel per repository
 - [x] **Hygiene baseline:** required checks, auto-merge, Dependabot config and alerts in every watched repository
 - [x] **Merging:** Dependabot PRs merged through a script that re-checks the policy itself
-- [x] **Fixes:** prepared in a worktree and opened as a PR by `kogut-agent[bot]` after I approve
+- [x] **Fixes:** prepared in a worktree, opened as a PR by `kogut-agent[bot]` and merged by me
 - [x] **Identity:** a GitHub App, so the agent's work and mine stay apart in the history
 - [x] **Issues:** one issue per finding, updated every run and closed once the finding is gone
 - [x] **Follow-up:** kogut takes its own PRs to green and answers review comments
 - [x] **Tasks:** issues I label `kogut-task` become PRs, within maintenance and migrations
-- [x] **Parallel work:** several tasks at once, one writer per repository, and I approve the PRs together
+- [x] **Parallel work:** several tasks at once, one writer per repository, and I merge the PRs
 - [x] **Features:** an issue I label gets a plan first, code only after I approve it, CI as the only runner, and I merge
 - [x] **Lockfile fixes:** `overrides` for transitive alerts that Dependabot cannot fix, with the lockfile regenerated in lockfile-only mode
 - [x] **Security fixes first:** a Dependabot PR that fixes a critical or high alert skips the cooldown
@@ -402,7 +415,7 @@ Features and ideas go to five of them. `ephemeral-k8s-test-envs` is in maintenan
 - [x] **Cooldown for kogut's PRs:** a kogut PR whose lockfile takes in a release younger than three days waits, like a Dependabot PR
 - [x] **Reading as the App:** an opt-in that takes my login, and its admin bypass, out of every read
 - [x] **Refreshing its own PRs:** a kogut PR in conflict gets the base merged in, by a commit the branch fast-forwards to
-- [x] **Agents in parallel:** a fixer per task and a reviewer per change, started by a saved workflow, preparing only, with every write approved from one session
+- [x] **Agents in parallel:** a fixer per task and a reviewer per change, started by a saved workflow, preparing only, with every write made from one session
 - [x] **One agent, a team behind it:** the sweep hands red workflows to doctors, upgrades to reviewers, and follow-ups and labelled tasks to fixers, all planned in code
 - [x] **Unattended:** a permission hook answers every prompt, refuses the critical ones and kogut's own agents, so a run finishes without me
 - [x] **Ideas:** a scout per repository proposes ideas as issues, and only my label sends one to the feature lane
