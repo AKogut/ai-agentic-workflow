@@ -231,7 +231,7 @@ Every command is described under [Commands](#commands). To run kogut from any di
 kogut() { (cd ~/GitHub/ai-agentic-workflow && claude "/kogut $*"); }
 ```
 
-Several sessions can work in the repository at once. Each one starts in its own worktree with `claude --worktree <name>`, and the main working copy stays on `main`. Run state (`.kogut/`) and the webhooks (`.env`) are always the main working copy's, so every session shares one snapshot, one outbox and one lock per repository for fixes.
+Several sessions can work in the repository at once. Each one starts in its own worktree with `claude --worktree <name>`, and the main working copy stays on `main`. Run state (`.kogut/`) and the webhooks (`.env`) are always the main working copy's, so every session shares one snapshot, one outbox and one lock per repository for fixes. The first script that runs in a worktree links its `.kogut` there, however the worktree was made.
 
 A run finishes without me because a `PermissionRequest` hook in my own `~/.claude/settings.json` answers the prompts. It is per machine and not in this repository: without it, each script that writes asks before it runs.
 
