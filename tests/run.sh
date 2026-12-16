@@ -1293,6 +1293,18 @@ check "comments count from when they were written, commands among them" \
   "$p_repo"' p("alpha") | .kogut.comments == 2 and .kogut.commands == 1' "$progress"
 check "the owner's merges split into kogut's fixes, Dependabot's and their own" \
   "$p_repo"' p("alpha") | .owner | {merged, kogut_fixes, dependabot, own} == {merged: 3, kogut_fixes: 1, dependabot: 1, own: 1}' "$progress"
+by_automation="$(jq -c '.merged += [{number: 90, title: "chore: bump the image", url: "https://github.com/example/beta/pull/90", state: "MERGED",
+    createdAt: "2026-10-28T09:00:00Z", closedAt: "2026-10-28T10:00:00Z", mergedAt: "2026-10-28T10:00:00Z",
+    repository: {name: "beta"}, author: {login: "github-actions"}, mergedBy: {login: "github-actions"}}]' tests/fixtures/progress.json)"
+check "a PR the repository's own automation merged is counted apart from kogut's and the owner's" \
+  "$p_repo"' (p("beta") | .automation.merged == 1 and .kogut.merged == 0 and .owner.merged == 0
+       and .links.automation_merged == ["https://github.com/example/beta/pull/90"])
+     and p("alpha").automation.merged == 0 and .totals.automation.merged == 1 and .totals.owner.merged == 3' \
+  "$(jq -c --arg format json -f scripts/progress.jq <<<"$by_automation")"
+check "the report says so, and says nothing of it when there is none" \
+  '(.[0] | contains("\n\nThe repositories'"'"' own automation merged 1 PR as github-actions[bot]: beta 1.\n\n| Repository"))
+     and (.[1] | contains("own automation") | not)' \
+  "$(jq -n --arg a "$(jq -r --arg format markdown -f scripts/progress.jq <<<"$by_automation")" --arg b "$report" '[$a, $b]')"
 check "commands under the owner's login count in the window, and only whole commands from the owner" \
   "$p_repo"' p("alpha") | .owner.dependabot_commands == 2 and .links.dependabot_commands == ["o1", "o2"]' "$progress"
 check "commands under the owner's login never count as kogut's" \
@@ -1306,7 +1318,7 @@ check "no commands, no sentence about them" \
 check "alerts closed in the window and open now are counted by severity" \
   "$p_repo"' p("alpha") | .alerts.fixed == {high: 1, critical: 1} and .alerts.open == {critical: 1, high: 2}' "$progress"
 check "the PRs and issues behind the numbers come with their links" \
-  "$p_repo"' p("alpha") | .links == {kogut_merged: ["https://github.com/example/alpha/pull/20"],
+  "$p_repo"' p("alpha") | .links == {kogut_merged: ["https://github.com/example/alpha/pull/20"], automation_merged: [],
      fix_prs: ["https://github.com/example/alpha/pull/1", "https://github.com/example/alpha/pull/2", "https://github.com/example/alpha/pull/3"],
      issues: ["https://github.com/example/alpha/issues/10", "https://github.com/example/alpha/issues/11"],
      dependabot_commands: ["o1", "o2"]}' "$progress"
