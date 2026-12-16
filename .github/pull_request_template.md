@@ -13,7 +13,7 @@
 
 ## Checklist
 
-- [ ] `./tests/run.sh` passes, and a changed rule has a test
-- [ ] `shellcheck scripts/*.sh tests/*.sh` passes
+- [ ] `./tests/run.sh` and `./tests/guard.sh` pass, and a changed rule has a test
+- [ ] `shellcheck scripts/*.sh tests/*.sh .githooks/pre-commit .claude/hooks/*.sh` passes
 - [ ] A new action goes through a script, and its raw command is denied or needs approval
 - [ ] Nothing secret is committed (the pre-commit hook and CI scan with gitleaks)
