@@ -155,7 +155,7 @@ flowchart LR
 - **A saved workflow starts the agents.** [`kogut-agents.js`](.claude/workflows/kogut-agents.js) takes the plan as its input, checks every entry again, and runs at most a few agents at once. Each review starts as soon as its fixer is done.
 - **Agents prepare, they never act.** Every role runs with `permissionMode: dontAsk`, so a call an `ask` rule covers is refused, not asked, and in auto mode, where the session's mode overrides theirs, my permission hook denies them instead. Only the fixer edits, in its own worktree, and the reviewer reads the change itself through [`fix-diff.sh`](scripts/fix-diff.sh), not the fixer's account of it.
 - **One session acts.** The main session reads every diff with the reviewer's findings, runs the real calls and reports them. Nothing waits for me.
-- **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/` or `.claude/workflows/`, or puts a link in their place, is refused before anything leaves the machine.
+- **kogut cannot change its own agents.** A kogut PR that touches `.claude/settings.json`, `.claude/hooks/`, `.claude/agents/` or `.claude/workflows/`, or puts a link in their place, is refused before anything leaves the machine. So is one that changes the `allowed-tools` or hooks of a skill.
 
 ## Security model
 

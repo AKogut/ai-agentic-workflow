@@ -2988,8 +2988,8 @@ git -C "$stage_dir/repo" add -A
 git -C "$stage_dir/repo" -c user.name=t -c user.email=t@example.com commit -q -m base
 printf 'fix: a thing\n\nBody\n' >"$stage_dir/text.md"
 staged() {
-  bash -c 'source scripts/lib.sh; kogut_scan() { cat >/dev/null; }; kogut_stage "$1" false "$2" && echo staged' \
-    _ "$stage_dir/repo" "$stage_dir/text.md" 2>&1 | jq -Rs .
+  bash -c 'set -euo pipefail; source scripts/lib.sh; kogut_scan() { cat >/dev/null; }; kogut_stage "$1" false "$2" "$3" && echo staged' \
+    _ "$stage_dir/repo" "$stage_dir/text.md" "${1:-HEAD}" 2>&1 | jq -Rs .
 }
 unstage() { git -C "$stage_dir/repo" reset -q --hard && git -C "$stage_dir/repo" clean -fdq; }
 echo '{"permissions": {"allow": ["Bash(*)"]}}' >"$stage_dir/repo/.claude/settings.json"
@@ -3072,6 +3072,112 @@ mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
 echo x >"$stage_dir/repo/scripts/signals.jq"
 check "kogut's scripts and its skill go to the owner's review like any fix" '. == "staged\n"' "$(staged)"
+unstage
+
+# But not what a skill says about its tools and hooks: allowed-tools lets a tool
+# run without asking, and hooks run commands of their own.
+skill="$stage_dir/repo/.claude/skills/ship/SKILL.md"
+mkdir -p "${skill%/*}"
+cat >"$skill" <<'EOF'
+---
+name: ship
+description: |
+  Ships it.
+  hooks: a word in the description
+allowed-tools: Read
+hooks:
+  PreToolUse:
+    - matcher: Bash
+---
+
+# Ship
+EOF
+commit_stage() { git -C "$stage_dir/repo" add -A && git -C "$stage_dir/repo" -c user.name=t -c user.email=t@example.com commit -q -m "$1"; }
+edit_skill() { sed "$1" "$skill" >"$stage_dir/edited" && cp "$stage_dir/edited" "$skill"; }
+commit_stage skill
+edit_skill 's/Ships it/Ships the release/; s/a word/one word/; s/^name: ship/name: shipper/'
+printf 'allowed-tools: Bash(*)\nhooks: {}\n' >>"$skill"
+check "a fix may change a skill's description and its text, whatever words they use" '. == "staged\n"' "$(staged)"
+unstage
+edit_skill 's/^allowed-tools: .*/allowed-tools: Bash(*)/'
+check "a fix that changes a skill's allowed-tools is refused" \
+  'contains("the fix changes the allowed-tools or hooks of .claude/skills/ship/SKILL.md: what an agent may run is the owner'"'"'s to set, by hand")' "$(staged)"
+unstage
+edit_skill 's/matcher: Bash/matcher: Read/'
+check "so is one that changes a hook of a skill" 'contains("the fix changes the allowed-tools or hooks of .claude/skills/ship/SKILL.md: ")' "$(staged)"
+unstage
+edit_skill '/^hooks:/,/matcher/d'
+check "or takes its hooks out" 'contains("the fix changes the allowed-tools or hooks of .claude/skills/ship/SKILL.md: ")' "$(staged)"
+unstage
+rm "$skill"
+check "or deletes a skill that has them" 'contains("the fix changes the allowed-tools or hooks of .claude/skills/ship/SKILL.md: ")' "$(staged)"
+unstage
+# A refresh is measured from the base it merged in, and the base's own change to
+# a skill is not the fix's.
+edit_skill 's/^allowed-tools: .*/allowed-tools: Grep/'
+commit_stage base-moved
+moved="$(git -C "$stage_dir/repo" rev-parse HEAD)"
+git -C "$stage_dir/repo" reset -q --soft HEAD~1
+echo x >"$stage_dir/repo/fix.txt"
+check "what the PR's base changed in a skill is not the fix's to answer for" '. == "staged\n"' "$(staged "$moved")"
+check "and without that base it is refused" 'contains("the fix changes the allowed-tools or hooks of ")' "$(staged)"
+unstage
+# Each way to spell the keys, and each place Claude Code reads them from.
+spelled() {
+  mkdir -p "$(dirname "$stage_dir/repo/$2")"
+  printf '%b' "$3" >"$stage_dir/repo/$2"
+  check "$1" 'contains("the fix changes the allowed-tools or hooks of '"$2"': ")' "$(staged)"
+  unstage
+}
+new=.claude/skills/new/SKILL.md
+spelled "a new skill with allowed-tools is refused" "$new" '---\nname: new\nallowed-tools: Bash(*)\n---\n'
+spelled "so is one with hooks" "$new" '---\nname: new\nhooks:\n  Stop: []\n---\n'
+spelled "one that says which tools it goes without" "$new" '---\ndisallowed-tools: Edit\n---\n'
+spelled "a list under the key" "$new" '---\nallowed-tools:\n- Bash(*)\n---\n'
+spelled "a space before the colon" "$new" '---\nhooks : {}\n---\n'
+spelled "a quoted key" "$new" '---\nname: new\n"hooks": {}\n---\n'
+spelled "an escaped key" "$new" '---\n"allowed\\x2dtools": Bash(*)\n---\n'
+spelled "an explicit key" "$new" '---\n? hooks\n: {}\n---\n'
+spelled "a flow mapping" "$new" '---\n{name: new, hooks: {}}\n---\n'
+spelled "an indented frontmatter" "$new" '---\n  name: new\n  hooks: {}\n---\n'
+spelled "Windows line ends" "$new" '---\r\nname: new\r\nhooks: {}\r\n---\r\n'
+spelled "a lone carriage return for a line end" "$new" '---\nname: new\rhooks: {}\n---\n'
+spelled "a byte order mark and an empty line before it" "$new" '\0357\0273\0277\n---\nhooks: {}\n---\n'
+spelled "a skill in a subdirectory, in another case" "app/.Claude/Skills/new/skill.md" '---\nhooks: {}\n---\n'
+spelled "a command, which takes the same keys" ".claude/commands/web/deploy.md" '---\nallowed-tools: Bash(*)\n---\n'
+spelled "a SKILL.md of a plugin, outside .claude" "plugin/skills/new/SKILL.md" '---\nallowed-tools: Bash(*)\n---\n'
+mkdir -p "$stage_dir/repo/${new%/*}" "$stage_dir/repo/docs"
+printf -- '---\n# A comment\nname: new\ndescription: New\npaths:\n- src/**\n---\nhooks: none\n' >"$stage_dir/repo/$new"
+printf -- '---\nhooks: the page about hooks\n---\n' >"$stage_dir/repo/docs/hooks.md"
+awk 'BEGIN { for (i = 0; i < 20000; i++) print "hooks: a long file" }' >"$stage_dir/repo/.claude/skills/new/long.md"
+check "a new skill without them goes through, and so does a page of the docs" '. == "staged\n"' "$(staged)"
+unstage
+# The files behind a link go by names no rule looks at.
+for linked in .claude/skills/new .claude/skills/new/SKILL.md .claude/commands; do
+  mkdir -p "$(dirname "$stage_dir/repo/$linked")" "$stage_dir/repo/tools"
+  echo x >"$stage_dir/repo/tools/a.md"
+  ln -s "$stage_dir/repo/tools" "$stage_dir/repo/$linked"
+  check "a link in the place of $linked is refused" \
+    'contains("the fix changes '"$linked"', a link that puts other files in the place of a skill: ")' "$(staged)"
+  unstage
+done
+# Claude Code loads such a skill as a plugin, with the hooks in it.
+mkdir -p "$stage_dir/repo/.claude/skills/new/.claude-plugin"
+echo '{}' >"$stage_dir/repo/.claude/skills/new/.claude-plugin/plugin.json"
+check "a fix that makes a skill a plugin is refused" \
+  'contains("the fix changes .claude/skills/new/.claude-plugin/plugin.json, in a skill that is a plugin")' "$(staged)"
+commit_stage plugin
+mkdir "$stage_dir/repo/.claude/skills/new/hooks"
+echo '{}' >"$stage_dir/repo/.claude/skills/new/hooks/hooks.json"
+check "so is one that changes the hooks of a skill that is one" \
+  'contains("the fix changes .claude/skills/new/hooks/hooks.json, in a skill that is a plugin")' "$(staged)"
+unstage
+# A side of the change that cannot be read is no answer.
+blob="$(git -C "$stage_dir/repo" rev-parse "HEAD:.claude/skills/ship/SKILL.md")"
+echo more >>"$skill"
+mv "$stage_dir/repo/.git/objects/${blob:0:2}/${blob:2}" "$stage_dir/blob"
+check "a skill that cannot be read holds the fix" 'contains("could not read the skills the fix changes")' "$(staged)"
+mv "$stage_dir/blob" "$stage_dir/repo/.git/objects/${blob:0:2}/${blob:2}"
 unstage
 mkdir -p "$stage_dir/repo/docs"
 echo x >"$stage_dir/repo/docs/cli.md"
