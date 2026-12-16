@@ -57,26 +57,52 @@ run_cause() {
   printf '%s\n' "$out"
 }
 
+# The latest runs of a workflow on the default branch, newest first, as
+# {"<id>": [run, ...]}. GitHub goes by the branch's name alone, so a pull request
+# from the `main` of a fork is listed with the runs of main: its failure would
+# make main red, and its success would hide a red one. Such runs are dropped,
+# and when they took places on a full page a longer one is read, so that a busy
+# fork cannot push main's own runs out. $5 is a field to add to each run.
+branch_runs() {
+  local full="$1" id="$2" branch="$3" count="$4" extra="$5" keep="$4" page
+  while :; do
+    page="$(gh api "repos/$full/actions/workflows/$id/runs?branch=$branch&per_page=$count&exclude_pull_requests=true" \
+      --jq "[.workflow_runs[] | {id, event, status, conclusion, created_at, run_attempt, head_sha,
+              triggered_by: .triggering_actor.login, url: .html_url$extra,
+              fork: (.head_repository.full_name != .repository.full_name)}]" </dev/null)"
+    [ "$count" -lt 100 ] || break
+    jq -e --argjson n "$count" 'length >= $n and any(.[]; .fork)' <<<"$page" >/dev/null || break
+    count=100
+  done
+  jq --arg id "$id" --argjson keep "$keep" '{($id): (map(select(.fork | not) | del(.fork)) | .[:$keep])}' <<<"$page"
+}
+
 # The security updates Dependabot said it cannot make, from the runs of its
 # Dependabot Updates workflow as dependabot-run.jq read their titles. A run
 # names one package, or several for a group's update (ephemeral-k8s-test-envs
 # groups its security updates). The newest finished run that names a directory
 # and package is Dependabot's latest word on it. A red one's cause is read as
-# above, cached per attempt, at most 5 runs per repository, newest first. Only
+# above, cached per attempt, at most 15 runs per repository, newest first (100
+# runs hold up to 9 such in flakemetry and 7 in mobile). Only
 # security-update-not-possible counts, for the packages its table of errors
 # names among those of the run's title; a run that names one package and a
 # table that names none still counts for that one. signals.jq lets kogut take on
 # a medium alert for that package in that directory (decided by the owner on
-# 2026-12-14), and proposes dismissing a low one. Past 5 runs, when a cause
+# 2026-12-14), and proposes dismissing a low one. Past 15 runs, when a cause
 # could not be read, or when the table names none of the title's packages, the
 # status is "partial", and an open alerts issue stays open. Prints {status,
 # not_possible: [{ecosystem, directory, package, run}]}. The table's names stay
-# out of it: every name it prints comes from the run's title.
+# out of it: every name it prints comes from the run's title. $3 is how many
+# runs were asked for: when as many came, older ones may exist, and
+# oldest_run_at says how far back this reading goes, so that signals.jq does not
+# take an alert from before it for one Dependabot said nothing about. In
+# mobile-task-manager-automation 30 newer runs pushed out the word on two
+# minimatch alerts on 2026-11-30, a week before they were fixed.
 not_possible() {
-  local repo="$1" runs="$2" status=ok n=0 line id attempt cause found items=""
+  local repo="$1" runs="$2" asked="$3" status=ok n=0 line id attempt cause found items=""
   while read -r line; do
     n=$((n + 1))
-    if [ "$n" -gt 5 ]; then
+    if [ "$n" -gt 15 ]; then
       status=partial
       break
     fi
@@ -101,8 +127,10 @@ not_possible() {
           pairs: [.[] | {ecosystem: $r.update.ecosystem, directory: $r.update.directory, package,
             run: {id: $r.id, at: $r.created_at, url: $r.url}}] | sort_by(.directory, .package)})
       | sort_by(.at) | reverse | .[]' "$runs")
-  jq -n --arg status "$status" --arg items "$items" \
-    '{status: $status, not_possible: [$items | split("\n")[] | select(. != "") | fromjson]}'
+  jq --arg status "$status" --arg items "$items" --argjson asked "$asked" '
+    [.[][]] as $read
+    | {status: $status, not_possible: [$items | split("\n")[] | select(. != "") | fromjson]}
+    + (if ($read | length) >= $asked then {oldest_run_at: ([$read[].created_at] | min)} else {} end)' "$runs"
 }
 
 # What one of kogut's PRs newly locks, which the cooldown on kogut's PRs in
@@ -472,21 +500,23 @@ collect_repo() {
   # requested. A path outside the usual characters is not requested either, and
   # stays unread.
   mkdir -p "$dir/dispatch"
-  local path text dispatchable inputs declared scheduled cancels pages latest cause workflow_file read_status title
+  local path text dispatchable inputs declared scheduled cancels pages latest cause workflow_file read_status updates
   echo '{"status": "ok", "not_possible": []}' >"$dir/not-possible.json"
   while read -r id path; do
     # A Dependabot Updates run's title names the update; dependabot-run.jq keeps
     # only what it names and drops the title. No other run's title is read, the
-    # Dependency Graph's (dynamic/dependabot/update-graph) included.
-    title=""
-    [ "$path" != dynamic/dependabot/dependabot-updates ] || title=", title: .display_title"
-    gh api "repos/$full/actions/workflows/$id/runs?branch=$branch&per_page=$window&exclude_pull_requests=true" \
-      --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, run_attempt, head_sha,
-              triggered_by: .triggering_actor.login, url: .html_url$title}]}" \
-      </dev/null >"$dir/runs/$id.json"
-    if [ -n "$title" ]; then
-      jq -f "$KOGUT_ROOT/scripts/dependabot-run.jq" "$dir/runs/$id.json" >"$dir/runs/$id.tmp"
-      mv "$dir/runs/$id.tmp" "$dir/runs/$id.json"
+    # Dependency Graph's (dynamic/dependabot/update-graph) included. Every push
+    # can start one such run per package and directory, so 30 of them reached 40
+    # hours back in flakemetry: 100 are read, GitHub's most for a page, and the
+    # snapshot keeps as many as of any other workflow.
+    if [ "$path" = dynamic/dependabot/dependabot-updates ]; then
+      updates=100
+      branch_runs "$full" "$id" "$branch" "$updates" ", title: .display_title" >"$dir/updates.raw"
+      jq -f "$KOGUT_ROOT/scripts/dependabot-run.jq" "$dir/updates.raw" >"$dir/updates.json"
+      jq --argjson n "$window" 'map_values(.[:$n])' "$dir/updates.json" >"$dir/runs/$id.json"
+    else
+      updates=""
+      branch_runs "$full" "$id" "$branch" "$window" "" >"$dir/runs/$id.json"
     fi
     workflow_file=ok text=""
     case "$path" in
@@ -535,7 +565,7 @@ collect_repo() {
     case "$path" in
       dynamic/dependabot/*)
         if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi
-        [ -z "$title" ] || not_possible "$repo" "$dir/runs/$id.json" >"$dir/not-possible.json"
+        [ -z "$updates" ] || not_possible "$repo" "$dir/updates.json" "$updates" >"$dir/not-possible.json"
         ;;
       dynamic/*) ;;
       *) if [ -n "$latest" ]; then cause="$(run_cause "$repo" "${latest% *}" "${latest#* }")"; fi ;;
@@ -576,7 +606,8 @@ collect_repo() {
       fi
       startup_calls=$((startup_calls + 1))
       if ! gh api "repos/$full/actions/workflows/$id/runs?per_page=$window&exclude_pull_requests=true" \
-        --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, head_branch, url: .html_url}]}" \
+        --jq "{\"$id\": [.workflow_runs[] | {id, event, status, conclusion, created_at, head_branch, url: .html_url}
+          + (if .head_repository.full_name != .repository.full_name then {fork: true} else {} end)]}" \
         </dev/null >"$dir/startup/$id.json" 2>/dev/null; then
         rm -f "$dir/startup/$id.json"
         startup_status=unavailable

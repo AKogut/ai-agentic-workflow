@@ -1084,6 +1084,9 @@ su_check "refusals on one PR's branch alone are that PR's business" \
   'w("pr") | .streak == 2 and .branches == 1 and .scope == "branch" and (.flagged | not)'
 su_check "refusals on two branches are the repository's, even with no start in the runs read" \
   'w("two") | .scope == "repository" and .flagged and .last_started_at == null'
+su_check "a refusal from a fork's own main is one branch's, not the default branch's" \
+  '(w("weekly") | .scope == "branch" and (.flagged | not)) and (w("auto-merge") | .flagged)' \
+  "$(jq -c '(.repos[0].startup.runs[][] | select(.head_branch == "main")) += {fork: true}' "$su_fixture" | su_signals)"
 su_check "a workflow that started after its refusals is not listed" \
   '[.repos[0].ci_startup.workflows[].path] | index(".github/workflows/again.yml") == null'
 su_check "one refusal on the default branch is a finding once it is a day old, and not before" \
@@ -3184,6 +3187,21 @@ check "documents that cannot be read leave the docs unavailable, and the preview
 check "without README, CONTRIBUTING or docs/ nothing is read, and there is nothing to judge" \
   "$nc_calls"' .state.repos[0].docs == {status: "ok", files: [], read: 0, skipped: 0} and calls("isBinary") == []' \
   "$(nc_collect '.responses.docs_list.data.repository |= (.readme = null | .contributing = null | .docs = null)')"
+# Runs GitHub lists under main by the branch's name, some from a fork's own main.
+nc_fork='def run($id; $by; $c): {id: $id, event: (if $by == "fork" then "pull_request" else "push" end), status: "completed", conclusion: $c,
+    created_at: (1794000000 + $id * 60 | todate), run_attempt: 1, head_sha: ("1" * 40), html_url: "u\($id)",
+    repository: {full_name: "example/flakemetry"}, head_repository: {full_name: "\(if $by == "fork" then "stranger" else "example" end)/flakemetry"}};'
+nc_forks="$({ nc_collect "$nc_fork"' .responses.runs = {workflow_runs: [run(3; "fork"; "failure"), run(2; "fork"; "failure"), run(1; "own"; "success")]}'
+  nc_collect "$nc_fork"' .responses.runs = {workflow_runs: [run(3; "fork"; "success"), run(2; "own"; "failure"), run(1; "own"; "failure")]}'
+  nc_collect "$nc_fork"' .responses.runs = {workflow_runs: ([range(40; 2; -1) | run(.; "fork"; "success")] + [run(2; "own"; "failure"), run(1; "own"; "failure")])}'
+  } | jq -cs .)"
+check "a run from a fork's own main neither makes the default branch red nor hides that it is" \
+  '[.[] | .repos[0].ci_failing | map([.name, .failing_streak, .latest_run.id])] == [[], [["CI", 2, 2]], [["CI", 2, 2]]]' \
+  "$(jq -c '.[].state' <<<"$nc_forks" | while IFS= read -r s; do
+    KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
+  done | jq -cs .)"
+check "a longer page is read only when a fork's runs took places on a full one" \
+  '[.[] | [.log[] | select(contains("/workflows/1/runs?branch=")) | capture("per_page=(?<n>[0-9]+)").n]] == [["30"], ["30"], ["30", "100"]]' "$nc_forks"
 # The workflow red on the head of main, with its file read whole, not on main
 # (404), or not read at all (502). The file deploys to Pages.
 nc_red='.responses.runs = {workflow_runs: [{id: 60, event: "push", status: "completed", conclusion: "failure",
@@ -3250,6 +3268,25 @@ check "a group whose table names none of its packages leaves the reading partial
 check "and no name from a table reaches the snapshot, nor the packages in the workflow's cause" \
   'all(.[]; (tostring | contains("outsider") | not)
      and .repos[0].workflows[0].cause == {kind: "dependabot", signature: "security-update-not-possible"})' "$nc_np_states"
+# A full page of Dependabot's runs, the oldest from 2026-11-02, and medium alerts
+# from before and after it; then one run fewer, which is all there are.
+nc_np_full='.responses.workflows = {workflows: [{id: 7, name: "Dependabot Updates", path: "dynamic/dependabot/dependabot-updates", state: "active"}]}
+  | .responses.runs = {workflow_runs: [range(100; 0; -1) | {id: ., status: "completed", conclusion: "success",
+      created_at: (1793577600 + . * 3600 | todate), run_attempt: 1, html_url: "u\(.)", display_title: "npm_and_yarn in / for zod - Update #\(.)"}]}
+  | .responses.alerts = [{number: 1, created_at: "2026-11-05T00:00:00Z", html_url: "a1", dependency: {manifest_path: "package-lock.json", package: {name: "glob"}},
+      security_advisory: {severity: "medium", summary: "s"}, security_vulnerability: {first_patched_version: null, vulnerable_version_range: "< 2"}}]'
+nc_np_read="$({ nc_collect "$nc_np_full"' | .responses.alerts[0].created_at = "2026-10-20T00:00:00Z"'; nc_collect "$nc_np_full"
+  nc_collect "$nc_np_full"' | .responses.alerts[0].created_at = "2026-10-20T00:00:00Z" | .responses.runs.workflow_runs |= .[:99]'; } | jq -cs .)"
+check "collect.sh reads 100 of Dependabot's runs, keeps run_window of them, and says how far back a full page goes" \
+  '(.[0].log | [.[] | select(contains("/workflows/7/runs?"))] | length == 1 and (.[0] | contains("per_page=100")))
+     and (.[0].state.repos[0] | (.runs["7"] | length) == 30
+       and .dependabot_updates == {status: "ok", not_possible: [], oldest_run_at: "2026-11-02T01:00:00Z"})
+     and (.[2].state.repos[0].dependabot_updates | has("oldest_run_at") | not)' "$nc_np_read"
+check "an open alert older than the oldest run read leaves Dependabot's word on it partial, and no other does" \
+  '[.[] | .repos[0].alerts.not_possible_status] == ["partial", "ok", "ok"]' \
+  "$(jq -c '.[].state' <<<"$nc_np_read" | while IFS= read -r s; do
+    KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
+  done | jq -cs .)"
 nc_dep='.responses.prs = [{number: 5, title: "chore(deps-dev): bump vitest from 5.1.1 to 5.1.2", body: "",
     author: {login: "app/dependabot"}, isDraft: false, createdAt: "2026-11-01T00:00:00Z", mergeable: "MERGEABLE",
     mergeStateStatus: "BEHIND", statusCheckRollup: [], headRefName: "dependabot/npm_and_yarn/vitest-5.1.2",

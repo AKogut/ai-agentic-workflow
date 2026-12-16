@@ -222,6 +222,17 @@ def not_possible_word($a; $not_possible):
 # Whether Dependabot said it cannot make a security update for the alert.
 def not_possible($a; $not_possible): not_possible_word($a; $not_possible) != [];
 
+# Whether Dependabot's word on the open alerts was read in full: "partial" also
+# when the runs read do not reach back to an open alert (`oldest_run_at`, which
+# collect.sh records when older runs may exist), since what Dependabot said of
+# it may be in one of those. A snapshot from before oldest_run_at keeps the
+# status collect.sh gave.
+def not_possible_status($alerts):
+  . as $u
+  | if $u.status == "ok" and $u.oldest_run_at != null
+      and any($alerts[]; (.created_at // "") < $u.oldest_run_at) then "partial"
+    else $u.status end;
+
 # The packages with an alert that no open Dependabot PR fixes and kogut takes
 # on: a critical or high one, and a medium one whose security update Dependabot
 # said it cannot make (decided by the owner on 2026-12-14), so a fix for them
@@ -968,7 +979,8 @@ def startup_signal($r):
         | select($n > 0)
         | $said[:$n] as $streak
         | ([$streak[].head_branch] | unique | length) as $branches
-        | (any($streak[]; .head_branch == $r.repo.default_branch or .event == "pull_request_target")
+        # A fork's own main is no more the default branch than any other branch.
+        | (any($streak[]; (.head_branch == $r.repo.default_branch and .fork != true) or .event == "pull_request_target")
             or $branches >= 2) as $wide
         | ($streak[-1].created_at) as $since
         | {
@@ -1359,7 +1371,7 @@ def ci_plan($w; $runs; $head_sha; $head_at; $app; $p):
              # Only Dependabot's word on an open alert, raised before that word.
              not_possible: ([($r.alerts.items // [])[] as $a | not_possible_word($a; $not_possible)[]
                | {package, directory}] | unique),
-             not_possible_status: ($r.dependabot_updates.status // null)}),
+             not_possible_status: ($r.dependabot_updates | not_possible_status($r.alerts.items // []))}),
         runtime: $runtime,
         docs: docs_signal($runtime),
         social_preview: social_preview_signal,
