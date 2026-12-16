@@ -91,12 +91,12 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Grep|Edit|Write|NotebookEdit",
+        "matcher": "Bash|Monitor|mcp__terminal__run_in_terminal|Read|Grep|Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh",
-            "timeout": 10
+            "timeout": 10, "onFailure": "block"
           }
         ]
       }
