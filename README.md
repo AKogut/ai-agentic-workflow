@@ -332,7 +332,7 @@ Every action kogut takes is one of these calls, and the others prepare one or on
 scripts/                      the deterministic half: collection, policy and every action
 tests/run.sh                  policy tests against fixed snapshots, with the clock pinned
 tests/guard.sh                a case for each rule of the guard
-docs/                         design decisions
+docs/                         design decisions, and the history of every capability
 kogut.config.json             watched repositories, policy numbers, and whom kogut reads as
 ```
 
@@ -360,10 +360,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the ground rules.
 
 | Document | What is in it |
 |---|---|
-| [CLAUDE.md](CLAUDE.md) | The full specification, rule by rule, and the history of every capability |
+| [CLAUDE.md](CLAUDE.md) | The layout and the rules, as every session reads them |
 | [SKILL.md](.claude/skills/kogut/SKILL.md) | The procedure the model follows when `/kogut` runs |
 | [SECURITY.md](SECURITY.md) | The threat table: each risk and the control that answers it |
 | [docs/design-decisions.md](docs/design-decisions.md) | Every design decision and the reason for it |
+| [docs/history.md](docs/history.md) | Every capability in order, with what led to it |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup and the rules a change is reviewed against |
 
 ## The portfolio it maintains
