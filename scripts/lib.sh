@@ -91,13 +91,16 @@ kogut_wait_online() {
 
 # A fresh digest. GitHub works out mergeability when asked, so a first read can
 # say UNKNOWN. Arguments: the snapshot's path, then the repositories, if not all.
+# Fails when the collection does. It is called inside $(...), where bash drops
+# set -e, so each status is passed on by hand: an empty digest reads as nothing
+# to do, and auto-merge.sh would end as if it had looked.
 kogut_settled_digest() {
   local state="$1" digest
   shift
-  digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")"
+  digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")" || return 1
   if jq -e 'any(.repos[].dependabot_prs[]?; .mergeable == "UNKNOWN")' <<<"$digest" >/dev/null; then
     sleep 30
-    digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")"
+    digest="$(KOGUT_STATE="$state" "$KOGUT_ROOT/scripts/collect.sh" "$@")" || return 1
   fi
   printf '%s\n' "$digest"
 }

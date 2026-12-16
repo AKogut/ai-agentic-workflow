@@ -67,12 +67,15 @@ PLIST
     echo "if today's run is due and has not happened, it starts now"
     ;;
   run)
+    # The usual answer since 2026-12-09, when the owner took the job off launchd.
+    launchctl print "$domain/$label" >/dev/null 2>&1 ||
+      die "the daily job is not installed, so launchd cannot start it. Run it yourself: ./scripts/daily.sh"
     asked="$KOGUT_HOME/.kogut/daily-run-now"
     mkdir -p "$(dirname "$asked")"
     touch "$asked"
     launchctl kickstart "$domain/$label" || {
       rm -f "$asked"
-      die "launchd did not start the job; is it installed?"
+      die "launchd did not start the job; ./scripts/daily.sh runs it without launchd"
     }
     echo "started; it logs to $log"
     ;;

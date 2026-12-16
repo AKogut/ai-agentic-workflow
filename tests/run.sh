@@ -2864,6 +2864,54 @@ check "issues.sh skips it, saying why, and goes on to the next" \
 check "issues.sh still stops on a token refused for another reason" \
   '.status == 1 and (.out | contains("GitHub refused an installation token for flakemetry")) and (.out | contains("flakemetry: skipped") | not)' \
   "$(REFUSE=flakemetry self_run "$self_dir/scripts/issues.sh" flakemetry)"
+
+# digest-schedule.sh run, with a launchctl that knows the job only when LC_JOB
+# is set. Neither the copy's own state nor launchd is touched when it does not.
+cat >"$self_dir/bin/launchctl" <<'EOF'
+#!/usr/bin/env bash
+echo "launchctl $*" >>"$GH_LOG"
+[ -n "${LC_JOB:-}" ] || { echo "Could not find service" >&2; exit 113; }
+EOF
+chmod +x "$self_dir/bin/launchctl"
+rm -f "$self_dir/.kogut/daily-run-now"
+schedule_run() { # digest-schedule.sh run, and whether it left a run for the next start
+  local out
+  out="$(self_run "$self_dir/scripts/digest-schedule.sh" run)"
+  jq -c --arg asked "$([ -e "$self_dir/.kogut/daily-run-now" ] && echo there || echo none)" '. + {$asked}' <<<"$out"
+}
+check "a run by launchd of a job that is not installed names the script to run instead" \
+  '.status == 1 and (.out | contains("the daily job is not installed") and contains("./scripts/daily.sh"))
+   and (.gh | contains("kickstart") | not) and .asked == "none"' "$(schedule_run)"
+check "an installed job is started" \
+  '.status == 0 and (.gh | contains("launchctl kickstart ")) and .asked == "there"' "$(LC_JOB=1 schedule_run)"
+rm -f "$self_dir/.kogut/daily-run-now"
+
+# The collection fails as a whole, at once or, with SECOND set, on the read again
+# that a PR of unknown mergeability asks for. No wait is real.
+cat >"$self_dir/scripts/collect.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${SECOND:-}" ] && [ ! -e "$SECOND" ]; then
+  touch "$SECOND"
+  echo '{"repos": [{"name": "flakemetry", "error": null, "dependabot_prs": [{"number": 1, "mergeable": "UNKNOWN"}]}]}'
+  exit 0
+fi
+echo "kogut: the collection broke" >&2
+exit 5
+EOF
+printf '#!/usr/bin/env bash\n' >"$self_dir/bin/sleep"
+chmod +x "$self_dir/bin/sleep"
+check "a collection that fails fails the merges, and does not pass for a day with nothing to merge" \
+  '.status == 1 and (.out | contains("the collection broke") and contains("the collection failed, so nothing merged"))' \
+  "$(self_run "$self_dir/scripts/auto-merge.sh")"
+check "so does one that fails on the second read" \
+  '.status == 1 and (.out | contains("the collection failed, so nothing merged"))' \
+  "$(SECOND="$self_dir/second" self_run "$self_dir/scripts/auto-merge.sh")"
+check "and it fails the digest, which posts nothing" \
+  '.status == 1 and (.out | contains("the collection failed; no digest was posted")) and .curl == ""' \
+  "$(self_run "$self_dir/scripts/digest.sh")"
+check "and the daily job, which says both" \
+  '.status == 1 and (.out | contains("so nothing merged") and contains("no digest was posted"))' \
+  "$(self_run "$self_dir/scripts/daily.sh")"
 rm -rf "$self_dir"
 
 echo
