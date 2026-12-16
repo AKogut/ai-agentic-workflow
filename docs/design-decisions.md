@@ -1,6 +1,6 @@
 # Design decisions
 
-Each decision below shaped kogut, with the reason for it. The rules themselves are in [CLAUDE.md](../CLAUDE.md), the threats they answer are in [SECURITY.md](../SECURITY.md), and how each capability came about is in [history.md](history.md).
+Each decision below shaped kogut, with the reason for it. The rules themselves are in [CLAUDE.md](../CLAUDE.md), the threats they answer are in [SECURITY.md](../SECURITY.md), and what led to each rule is in [history.md](history.md).
 
 ## How it runs
 
