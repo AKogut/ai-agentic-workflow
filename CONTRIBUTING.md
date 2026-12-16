@@ -7,7 +7,8 @@ kogut is a personal tool that maintains my own repositories, but issues and idea
 ```sh
 git config core.hooksPath .githooks   # scan staged changes for secrets (needs gitleaks)
 ./tests/run.sh                        # the policy in scripts/signals.jq
-shellcheck scripts/*.sh tests/*.sh
+./tests/guard.sh                      # the hook that checks every tool call
+shellcheck scripts/*.sh tests/*.sh .githooks/pre-commit .claude/hooks/*.sh
 ```
 
 ## Ground rules
