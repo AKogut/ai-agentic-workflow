@@ -29,7 +29,7 @@ kogut_wait_online || die "GitHub cannot be reached, or it refused whom kogut rea
 # A snapshot of its own, so the run's .kogut/state.json stays as it was.
 state="$(mktemp)"
 trap 'rm -f "$state"' EXIT
-digest="$(kogut_settled_digest "$state" "$@")"
+digest="$(kogut_settled_digest "$state" "$@")" || die "the collection failed; no digest was posted"
 
 holds='{}'
 while IFS= read -r repo; do

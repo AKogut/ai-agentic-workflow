@@ -13,7 +13,8 @@
 # App is not installed on yet. A real run merges at most
 # policy.auto_merge.limit_per_repo PRs per repository per day, and records each
 # outcome in .kogut/auto-merged/<YYYY-MM-DD>.jsonl, which the digest reports. It
-# fails at the end when a repository could not be read or a merge was refused.
+# fails at the end when a repository could not be read or a merge was refused,
+# and at once when the collection as a whole failed.
 set -euo pipefail
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -41,7 +42,7 @@ kogut_wait_online || die "GitHub cannot be reached, or it refused whom kogut rea
 # A snapshot of its own, so the run's .kogut/state.json stays as it was.
 state="$(mktemp)"
 trap 'rm -f "$state"' EXIT
-digest="$(kogut_settled_digest "$state")"
+digest="$(kogut_settled_digest "$state")" || die "the collection failed, so nothing merged"
 
 records="$KOGUT_HOME/.kogut/auto-merged/$(date -u +%Y-%m-%d).jsonl"
 record() { # repo pr head outcome reason
