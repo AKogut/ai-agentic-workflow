@@ -4182,6 +4182,21 @@ fl_start yarnrc
 echo 'nodeLinker: pnp' >"$fl_dir/.kogut/fixes/restful-booker-api-testing/yarnrc/.yarnrc.yml"
 check "a changed .yarnrc.yml is refused" \
   '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run yarnrc)"
+# No diff shows an ignored file, but npm reads it like any other.
+fl_start ignored
+echo '.npmrc' >"$fl_dir/.kogut/fixes/restful-booker-api-testing/ignored/.gitignore"
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/ignored/.npmrc"
+check "an .npmrc that .gitignore names is refused too" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run ignored)"
+fl_start accented
+mkdir "$fl_dir/.kogut/fixes/restful-booker-api-testing/accented/$accented"
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/accented/$accented/.pnpmfile.cjs"
+check "so is a pnpmfile in a directory whose name git would quote" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run accented)"
+fl_start upper
+: >"$fl_dir/.kogut/fixes/restful-booker-api-testing/upper/.NPMRC"
+check "and an .npmrc in another case, which macOS opens all the same" \
+  '.status == 1 and (.out | test("refusing to run it"))' "$(fl_run upper)"
 rm -rf "$fl_dir"
 
 echo
