@@ -9,7 +9,8 @@
 #   print it, so the model never has to;
 # - mint a token in the model's shell, or print one from the environment;
 # - send a read to a host that is not GitHub's API, through `gh api`, whose
-#   read-only form runs without asking;
+#   read-only form runs without asking, or write through it with a flag spelled
+#   so that the permission rules take the call for a read;
 # - change these rules or this hook without the owner saying yes: such a call
 #   is turned into a permission prompt, even where a rule would allow it.
 #
@@ -39,18 +40,19 @@ tool="$(jq -er '.tool_name' <<<"$input" 2>/dev/null)" || refuse "the tool call i
 field() { jq -r --arg k "$1" '.tool_input[$k] // empty | strings' <<<"$input"; }
 
 # Whether a text names a file that holds a secret or a credential. .env.example
-# is the template in the repository and holds none.
+# is the template in the repository and holds none. Case is ignored here and in
+# is_rules, because a Mac's disk ignores it: .ENV opens .env.
 names_secret() {
   local text
   text="${1//.env.example/}"
-  grep -Eq '(^|[^[:alnum:]_-])\.env(rc)?([^[:alnum:]_-]|$)' <<<"$text" ||
-    grep -Eq '\.(pem|p12|pfx)([^[:alnum:]_-]|$)|private[-_]key' <<<"$text" ||
-    grep -Eq '\.config/(kogut|gh)([^[:alnum:]_-]|$)|hosts\.yml|\.ssh/|id_(rsa|ecdsa|ed25519)|\.netrc|\.git-credentials|Library/Keychains' <<<"$text" ||
-    grep -Eq '(~|\$HOME|\$\{HOME\}|/Users/[^/[:space:]]+)/\.(npmrc|config([^[:alnum:]_-]|$))' <<<"$text"
+  grep -Eiq '(^|[^[:alnum:]_-])\.env(rc)?([^[:alnum:]_-]|$)' <<<"$text" ||
+    grep -Eiq '\.(pem|p12|pfx)([^[:alnum:]_-]|$)|private[-_]key' <<<"$text" ||
+    grep -Eiq '\.config/(kogut|gh)([^[:alnum:]_-]|$)|hosts\.yml|\.ssh/|id_(rsa|ecdsa|ed25519)|\.netrc|\.git-credentials|Library/Keychains' <<<"$text" ||
+    grep -Eiq '(~|\$HOME|\$\{HOME\}|/Users/[^/[:space:]]+)/\.(npmrc|config([^[:alnum:]_-]|$))' <<<"$text"
 }
 
 # Whether a path is one of the files that say what an agent may run.
-is_rules() { grep -Eq '(^|/)\.claude/(settings(\.local)?\.json|hooks/)' <<<"$1"; }
+is_rules() { grep -Eiq '(^|/)\.claude/(settings(\.local)?\.json|hooks/)' <<<"$1"; }
 
 # The part of a command the shell runs. The body of a quoted heredoc (<<'EOF' or
 # <<"EOF") is text, such as a commit message, so it is left out, unless the
@@ -71,8 +73,71 @@ shell_text() {
   fi
 }
 
+# `gh api` takes a whole URL, or --hostname, and sends its request there, so even
+# its read-only form could carry data out in a path: GitHub API paths only. The
+# ask rules in .claude/settings.json know a write by a method or field flag with a
+# space before it, so a flag written another way (-iXPUT, "-X") would run as a
+# read: it is refused, and the same call written plainly gets its prompt.
+#
+# The command is read as the shell reads it, word by word, because a flag's value
+# can come anywhere: a filter (--jq, -q, --template, -t) is not the request, and
+# what follows its value is. A quoted text with `gh api` in it, such as what
+# `bash -c` runs, is not taken apart: there a URL anywhere is refused.
+#
+# One grep and one awk read the whole command: a process per line took a command
+# of 1,000 lines past the hook's 10-second timeout, and a hook that times out
+# refuses nothing. The command's newlines go through as carriage returns, so a
+# quoted text over several lines stays one word.
+api_word='([^[:space:];|&<>'\''"\]|'\''[^'\'']*'\''|"([^"\]|\\.)*"|\\.)+'
+api_token="[[:space:]]*([0-9]*[<>]+&[0-9-]+|&>+|[0-9]*>[|]|$api_word|[;|&])"
+check_api() {
+  local answer
+  answer="$(printf '%s' "$1" | LC_ALL=C tr '\n' '\r' | LC_ALL=C grep -oE "$api_token" | LC_ALL=C awk -v q="'" '
+    function found(what) { answer = what; exit }
+    BEGIN { answer = "fine"; quoting = "[\"" q "\\\\`$(){}]" }
+    {
+      raw = $0
+      word = raw
+      sub(/^[ \t\r]+/, "", word)
+      if (word ~ /^\\\r$/) next
+      if (substr(raw, 1, length(raw) - length(word)) ~ /\r/) in_call = takes = 0
+      if (word ~ /^([;|&]|[0-9]*[<>]+&[0-9-]+|&>+|[0-9]*>[|])$/) {
+        if (word ~ /^[;|&]$/) in_call = takes = 0
+        next
+      }
+      gsub(/\\\r/, "", word)
+      gsub(quoting, "", word)
+      if (word ~ /(^|[^[:alnum:]_-])gh[ \t\r]+api([ \t\r]|$)/) {
+        if (word ~ /:\/\/|--hostname/) found("host")
+        if (word ~ /[ \t\r]-i+[XfF]/) found("flag")
+        next
+      }
+      if (in_call < 2) {
+        if (word ~ /(^|\/)gh$/) in_call = 1
+        else if (in_call == 1 && word == "api") in_call = 2
+        else if (word !~ /^-/) in_call = 0
+        next
+      }
+      if (takes == "filter") { takes = 0; next }
+      if (word ~ /:\/\//) if (word !~ /^(--(jq|template)=|-i*[qt])/) found("host")
+      if (takes == "value") { takes = 0; next }
+      if (word ~ /^--hostname/) found("host")
+      if (word ~ /^(-i*[XfF]|--(method|field|raw-field|input)(=|$))/ &&
+        raw !~ /^[ \t\r]* -([XfF]|-(method|field|raw-field|input))/) found("flag")
+      if (word ~ /^(--(jq|template)|-i*[qt])$/) takes = "filter"
+      else if (word ~ /^(--(header|preview|method|field|raw-field|input|cache)|-i*[HpXfF])$/) takes = "value"
+    }
+    END { print answer }')"
+  case "$answer" in
+    fine) ;;
+    host) refuse "gh api takes a GitHub API path here, not a URL or another host" ;;
+    flag) refuse "write gh api's method and field flags plainly, with a space before each (-X PUT, -f a=b), so the permission rules see them" ;;
+    *) refuse "this command could not be checked for gh api calls" ;;
+  esac
+}
+
 check_command() {
-  local cmd="$1" run calls
+  local cmd="$1" run
   run="$(shell_text "$cmd")"
   names_secret "$cmd" &&
     refuse "this command names a file that holds a secret (.env, a private key, gh's or kogut's config, SSH keys, the keychain). The scripts that need one read it themselves."
@@ -95,18 +160,8 @@ check_command() {
       <<<"$(sed -E 's/(^|[^[:alnum:]_.$-])env:([[:space:]]|$)/\1\2/g' <<<"$run")"; then
     refuse "jq's env and \$ENV print the environment, which is not allowed"
   fi
-  # `gh api` takes a whole URL, or --hostname, and sends its request there, so
-  # even its read-only form could carry data out in a path. GitHub API paths
-  # only. The part from --jq or --template on is a filter, not the request.
-  # One pass over the whole command: a process per line took a command of 1,000
-  # lines past the hook's 10-second timeout, and a hook that times out refuses
-  # nothing.
-  calls="$(tr ';|&' '\n' <<<"$cmd" |
-    sed -E 's/[[:space:]](--jq|-q|--template|-t)([[:space:]=].*)?$//' |
-    grep -E '(^|[[:space:](])gh[[:space:]]+api([[:space:]]|$)')"
-  grep -Eq '://|--hostname' <<<"$calls" &&
-    refuse "gh api takes a GitHub API path here, not a URL or another host"
-  if grep -Eq '\.claude/(settings(\.local)?\.json|hooks)' <<<"$cmd" &&
+  check_api "$run"
+  if grep -Eiq '\.claude/(settings(\.local)?\.json|hooks)' <<<"$cmd" &&
     grep -Eq '>|(^|[[:space:];&|(])(tee|mv|cp|rm|ln|chmod|chown|truncate|dd|install|patch|ed)([[:space:]]|$)|(sed|perl|ruby)[[:space:]]+(-[[:alnum:]]*[[:space:]]+)*-[[:alnum:]]*i|python|node' <<<"$cmd"; then
     ask "this command may change what an agent can run without asking; only the owner approves that"
   fi
@@ -123,7 +178,11 @@ check_paths() {
 }
 
 case "$tool" in
-  Bash)
+  # Monitor runs a command as Bash does, and the app's terminal types one into
+  # the owner's own shell.
+  Bash | Monitor | mcp__terminal__run_in_terminal)
+    jq -e '.tool_input.ws == null' <<<"$input" >/dev/null ||
+      refuse "a socket sends to a host of its own, which is not allowed"
     check_command "$(field command)"
     ;;
   Read | Grep)

