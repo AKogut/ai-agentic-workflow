@@ -299,14 +299,81 @@ def commit_metadata:
         end
     end;
 
+# The cooldown of a Dependabot PR. It guards against a hostile release, which is
+# usually caught and pulled within days, so it counts from when what the PR
+# carries came out. Dependabot takes an open PR to a newer release in place, so a
+# PR opened long ago can carry one from this morning. 15 of the latest 60 or so
+# PRs of each repository were moved like that by 16 Dec 2026. None of them to a
+# release under three days old, but nothing here would have held one back.
+# collect.sh dates every release an npm PR newly locks (`new_releases`), the
+# transitive ones included, so the clock (`since`) starts at the latest of these
+# (`basis` says which):
+#   created  the PR was opened after its youngest release came out
+#   release  the youngest release the PR newly locks
+#   head     something could not be dated (an action, an image, a failed read),
+#            and the head commit, which a newer version would have moved, is
+#            younger than the PR. A rebase moves it too and starts the clock
+#            again, which only a PR whose releases are dated is spared.
+# With something undated and no date for the head either, nothing says how old
+# it is, so `since` and `until` are null and it is held until a read succeeds. A
+# snapshot from before collect.sh dated Dependabot's PRs goes by the PR's age, as
+# it did then.
+# A fix for an alert at cooldown_skip_severity or worse lifts the cooldown for
+# the packages that fix it ($lifted): there the known vulnerability is the
+# greater risk. The rest of a group has no such reason to skip it, so it must be
+# old enough on its own: by its release dates alone, which do not make the fix
+# wait for the PR's age, or by the clock above when they are not all known.
+# $packages are the ones the PR names.
+def dependabot_cooldown($p; $packages; $lifted):
+  def ts: if type == "string" then (try fromdateiso8601 catch null) else null end;
+  .new_releases as $n
+  | ($p.cooldown_days | if type == "number" then . else null end) as $days
+  | (.createdAt | ts) as $created
+  | (.head_committed_at | ts) as $head
+  | [$n.recent[]? | . + {ts: (.published_at | ts)}] as $recent
+  | (($n.unread // []) + [$recent[] | select(.ts == null) | "\(.name)@\(.version) has no publish date kogut can read"]) as $unread
+  | ($n != null and $unread == [] and ($n.lockfiles // []) != []) as $dated
+  | ($n.youngest // null | if . != null then . + {ts: (.published_at | ts)} else null end
+      | if .ts == null then null else . end) as $youngest
+  | ($lifted != [] and ($n == null or ($packages - $lifted) == [])) as $free
+  | ([{basis: "created", ts: $created}]
+      + (if $youngest != null then [{basis: "release", ts: $youngest.ts, release: ($youngest | {name, version})}] else [] end)
+      + (if $n != null and ($dated | not) then [{basis: "head", ts: $head}] else [] end)) as $clocks
+  | (if any($clocks[]; .ts == null) then {basis: null, ts: null}
+     else reduce $clocks[1:][] as $c ($clocks[0]; if $c.ts > .ts then $c else . end) end) as $full
+  # What the gate waits for: the whole PR, or without the packages of the fix.
+  | (if $lifted == [] or ($dated | not) then $full
+     else [$recent[] | select(.name | IN($lifted[]) | not)] | max_by(.ts)
+       | if . == null then null else {basis: "release", ts, release: {name, version}} end
+     end) as $gate
+  | (if $free or $days == null or $gate == null then false
+     else $gate.ts == null or now_ts - $gate.ts < $days * 86400 end) as $held
+  | {
+      # The whole PR's clock, which auto_merge_rule goes by: a fix waits there.
+      since: ($full.ts | if . then todate else null end),
+      basis: $full.basis,
+      release: ($full.release // null),
+      lifted: $lifted,
+      unread: $unread,
+      held: $held,
+      held_by: (if $held then $gate | {basis, release: (.release // null), since: (.ts | if . then todate else null end)} else null end),
+      until: (if $held and $gate.ts != null then $gate.ts + $days * 86400 | todate else null end)
+    };
+
+# The words for what a clock started at, when it is not the day the PR was
+# opened. A package's name comes from npm's registry, where releases.sh looked
+# it up, so it carries no other text into a channel.
+def clock_text:
+  if .basis == "release" then "\(.release.name) \(.release.version) came out on \(.since[0:10])"
+  elif .basis == "head" then "not all it carries could be dated, and its head is from \(.since[0:10])"
+  elif .basis == null then "neither what it carries nor its head could be dated"
+  else null end;
+
 # The merge gate. A PR is ready only when nothing below applies; the model may
 # hold a ready PR back, but never merges past a blocker. split_majors and
 # split_lockstep add the blockers that need the other PRs, and ready_to_merge
-# is set after them.
-# The cooldown guards against a hostile release, which is usually caught and
-# pulled within days. A PR that fixes an alert at cooldown_skip_severity or
-# worse skips it: there the known vulnerability is the greater risk. Without
-# the setting, every PR waits.
+# is set after them. The cooldown is the rule above; without
+# cooldown_skip_severity no fix lifts it.
 def dependabot_pr($required; $alerts; $p):
   checks as $c
   | checks_state($c) as $state
@@ -319,8 +386,8 @@ def dependabot_pr($required; $alerts; $p):
   | pr_directory as $dir
   | fixed_alerts($dir; own_updates; $alerts) as $fixes
   | ($p.cooldown_skip_severity | severity_rank) as $skip
-  | ($skip > 0 and any($fixes[]; (.severity | severity_rank) >= $skip)) as $urgent
-  | ($age < $p.cooldown_days and ($urgent | not)) as $held
+  | ({bump: $bump, updates: $updates} | [carried[].package] | unique) as $packages
+  | dependabot_cooldown($p; $packages; [$fixes[] | select($skip > 0 and (.severity | severity_rank) >= $skip) | .package]) as $cooldown
   | {
       number, title, url,
       branch: .headRefName,
@@ -331,9 +398,11 @@ def dependabot_pr($required; $alerts; $p):
       head_commit: {authors: (.head_authors // []), updates: (.head_message | commit_metadata)},
       # A run started on the branch has the repository's secrets, which
       # Dependabot's own runs do not, so it waits for the cooldown like a merge.
-      in_cooldown: $held,
-      # When the cooldown ends, while it holds the PR back.
-      cooldown_ends: (if $held then (.createdAt | fromdateiso8601) + $p.cooldown_days * 86400 | todate else null end),
+      in_cooldown: $cooldown.held,
+      # When the cooldown ends, while it holds the PR back; null then when
+      # nothing says how old the PR's content is.
+      cooldown_ends: $cooldown.until,
+      cooldown: $cooldown,
       bump: $bump,
       # An image moved to a new digest of the same tag, whose semver is `digest`.
       digest: $digest,
@@ -359,7 +428,8 @@ def dependabot_pr($required; $alerts; $p):
           "behind the default branch: the ruleset wants it up to date, and Dependabot rebases only on conflicts"
         else empty end),
         (if .isDraft then "draft" else empty end),
-        (if $held then "younger than the \($p.cooldown_days)-day cooldown" else empty end),
+        (if $cooldown.held then "younger than the \($p.cooldown_days)-day cooldown"
+          + ($cooldown.held_by | clock_text | if . then ": \(.)" else "" end) else empty end),
         (if $semver == null then "no versions in the title or the body"
          elif $digest == null then (unread_rows // empty) else empty end)
       ]
@@ -446,7 +516,7 @@ def is_app($app): IN($app, "\($app)[bot]", "app/\($app)");
 # Dependabot's own runs, and $head is what head_verdicts says of its head.
 def auto_merge_rule($p; $red; $head):
   (.head_commit.updates) as $u
-  | (.age_days // -1) as $age
+  | (.cooldown.since | if . then days_since else -1 end) as $age
   | ($p.cooldown_days | if type == "number" then . else null end) as $cooldown
   | ($cooldown != null and $age >= $cooldown) as $old_enough
   | ((.blockers // []) | map(select(startswith("younger than") | not))) as $others
@@ -472,7 +542,8 @@ def auto_merge_rule($p; $red; $head):
       (if (.head_commit.authors | length) > 0 and all(.head_commit.authors[]; is_app("dependabot")) then empty
        else "the head commit is not only Dependabot's" end),
       (if $old_enough then empty
-       else "\($age) day\(if $age == 1 then "" else "s" end) old, and this tier waits the full \($cooldown // "unknown")-day cooldown" end),
+       else (.cooldown | clock_text | if . then "\(.)" else "\($age) day\(if $age == 1 then "" else "s" end) old" end)
+         + ", and this tier waits the full \($cooldown // "unknown")-day cooldown" end),
       (if (.belongs_with // []) == [] then empty
        else "belongs with \(.belongs_with | map("#\(.)") | join(", "))" end)
     ] as $why

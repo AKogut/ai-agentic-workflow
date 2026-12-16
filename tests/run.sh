@@ -77,6 +77,71 @@ check "without cooldown_skip_severity every PR waits the cooldown" \
   "$(jq '.policy |= del(.cooldown_skip_severity)' tests/fixtures/state.json |
     KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
 
+# The cooldown from what a PR carries. Each argument is one PR of delta from #80,
+# as a jq object to add to a green one, with the days since it was opened, since
+# its head commit and since npm published each release it newly locks. `undated`
+# is one of which nothing could be dated, and `fix` a group whose undici fixes a
+# high alert.
+aged() {
+  local o prs=""
+  for o in "$@"; do
+    prs="$prs$(jq -cn 'def ago($d): 1793361600 - $d * 86400 | todate;
+      def opened($created; $head): {createdAt: ago($created), head_committed_at: ago($head)};
+      def locks($days; $unread): [$days | to_entries[] | {name: .key, version: "1.0.1", published_at: ago(.value)}]
+        | {new_releases: {lockfiles: ["package-lock.json"], count: length, youngest: max_by(.published_at),
+            recent: [.[] | select(.published_at > ago(3))], unread: $unread}};
+      def undated: {new_releases: {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["no npm release"]}};
+      def fix: {title: "chore(deps): bump the app group in /app/gateway with 2 updates",
+        body: "Updates `undici` from 7.1.0 to 7.1.2\nUpdates `left-pad` from 1.3.0 to 1.3.1"}; '"$o")
+"
+  done
+  jq --argjson prs "$(jq -cs . <<<"$prs")" '(.repos[] | select(.name == "delta") | .prs) |= (
+      (.[] | select(.number == 19)) as $base
+      | [$prs | to_entries[] | $base + {number: (80 + .key), title: "chore(deps-dev): bump a from 1.0.0 to 1.0.1", body: ""} + .value])' \
+    tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+waits='def waits: .repos[] | select(.name == "delta") | .dependabot_prs | map([.in_cooldown, .cooldown_ends, .blockers]);
+  def why($n): pr("delta"; $n).auto_merge.why[] | select(contains("this tier waits"));'
+cd_moved="$(aged 'opened(16; 2) + locks({a: 1, b: 40}; [])' 'opened(16; 0) + locks({a: 9, b: 40}; [])')"
+check "a PR taken to a newer release in place waits from that release, not from the day it was opened" \
+  "$waits"' waits[0] == [true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown: a 1.0.1 came out on 2026-10-29"]]
+     and pr("delta"; 80).cooldown.basis == "release"
+     and ([why(80)] == ["a 1.0.1 came out on 2026-10-29, and this tier waits the full 3-day cooldown"])' "$cd_moved"
+check "a rebase that changes no version does not restart the clock where the releases are dated" \
+  "$waits"' waits[1] == [false, null, []] and pr("delta"; 81).cooldown.since == "2026-10-21T12:00:00Z" and [why(81)] == []' "$cd_moved"
+cd_undated="$(aged 'opened(16; 1) + undated' 'opened(5; 5.01) + undated' 'opened(16; 1) + locks({a: 9}; ["b is not on the npm registry"])' \
+  'opened(16; 2) + locks({a: 1}; ["b is not on the npm registry"])' 'opened(16; 1) + undated + {head_committed_at: null, timeline_unread: true}')"
+check "what cannot be dated waits from the PR's head when that is younger than the PR" \
+  "$waits"' [waits[0, 2]] == [range(2) | [true, "2026-11-01T12:00:00Z",
+       ["younger than the 3-day cooldown: not all it carries could be dated, and its head is from 2026-10-29"]]]
+     and waits[1] == [false, null, []] and [why(80)] == ["not all it carries could be dated, and its head is from 2026-10-29, and this tier waits the full 3-day cooldown"]' "$cd_undated"
+check "and from a release that is younger still, where one was dated" \
+  "$waits"' waits[3][1] == "2026-11-01T12:00:00Z" and pr("delta"; 83).cooldown.basis == "release"' "$cd_undated"
+check "with no date for the head either it is held, with no end named" \
+  "$waits"' waits[4] == [true, null, ["younger than the 3-day cooldown: neither what it carries nor its head could be dated"]]
+     and [why(84)] == ["neither what it carries nor its head could be dated, and this tier waits the full 3-day cooldown"]' "$cd_undated"
+check "a PR opened today waits its three days however old its releases are" \
+  "$waits"' waits == [[true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown"]]] and [why(80)] == ["1 day old, and this tier waits the full 3-day cooldown"]' \
+  "$(aged 'opened(1; 1) + locks({a: 40}; [])')"
+cd_fix="$(aged 'opened(1; 1) + fix + locks({undici: 0.5, "left-pad": 2}; [])' 'opened(1; 1) + fix + locks({undici: 0.5, "left-pad": 9}; [])' \
+  'opened(1; 1) + fix + undated' 'opened(1; 1) + locks({undici: 0.5, c: 2}; []) + {title: "chore(deps): bump undici from 7.1.0 to 7.1.2 in /app/gateway"}')"
+check "a fix for a high alert lifts the cooldown for its package, and the rest of the group still waits" \
+  "$waits"' waits[0] == [true, "2026-10-31T12:00:00Z", ["younger than the 3-day cooldown: left-pad 1.0.1 came out on 2026-10-28"]]
+     and pr("delta"; 80).cooldown.lifted == ["undici"]' "$cd_fix"
+check "a group whose other releases are old enough brings the fix at once, however young the PR is" \
+  "$waits"' waits[1] == [false, null, []] and pr("delta"; 81).ready_to_merge' "$cd_fix"
+check "and waits as any PR does when they cannot be dated" \
+  "$waits"' waits[2] == [true, "2026-11-01T12:00:00Z", ["younger than the 3-day cooldown"]]' "$cd_fix"
+check "a PR that carries the fix alone skips the cooldown, with whatever it locks besides" \
+  "$waits"' waits[3] == [false, null, []]' "$cd_fix"
+check "the unattended tier waits for the fix's own release too" \
+  "$waits"' [why(81, 83)] == [range(2) | "undici 1.0.1 came out on 2026-10-30, and this tier waits the full 3-day cooldown"]' "$cd_fix"
+check "the digest counts such PRs as in cooldown, and the summary names the real end, or says there is none" \
+  '(.digest[] | select(.name == "delta") | .text | contains("**In cooldown:** 4 PRs"))
+     and (.summary.text | contains("- delta [#80](https://github.com/example/delta/pull/19): free from 2026-11-01 12:00 UTC\n")
+       and contains("- delta [#84](https://github.com/example/delta/pull/19): held until what it carries can be dated"))' \
+  "$(jq -cn --argjson digest "$(jq -c -f scripts/digest.jq <<<"$cd_undated")" --argjson summary "$(jq -c --argjson reports '[]' -f scripts/summary.jq <<<"$cd_undated")" '{$digest, $summary}')"
+
 echo
 echo "commands to Dependabot"
 check "a PR behind the default branch asks for a rebase" \
@@ -3151,6 +3216,10 @@ case "$*" in
   *"/contents/.github/workflows/"*)
     if [ -n "${FAKE_WORKFLOW_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
     jq -er '.responses.workflow_file // empty' "$FIXTURE" || refuse 404 "Not Found" ;;
+  *"/contents/"*"-lock."*"?ref="*)
+    if [ -n "${FAKE_LOCK_FAIL:-}" ]; then refuse 502 "Bad Gateway"; fi
+    ref="$(sed -E 's/.*\?ref=([0-9a-f]+).*/\1/' <<<"$*")"
+    jq -ec --arg r "$ref" '.responses.lockfiles[$r] // empty' "$FIXTURE" || refuse 404 "Not Found" ;;
   *"/contents/"*) refuse 404 "Not Found" ;;
   *"/commits/"*) answer commit ;;
   *"refs(refPrefix"*) answer refs ;;
@@ -3171,7 +3240,19 @@ case "$*" in
   *) refuse 404 "Not Found" ;;
 esac
 EOF
-chmod +x "$ra_dir/bin/gh"
+# npm's registry, as releases.sh asks it: the packages of .responses.npm, each a
+# map of versions to dates, and 404 for any other.
+cat >"$ra_dir/bin/curl" <<'EOF'
+#!/bin/bash
+out="" prev=""
+for arg in "$@"; do
+  [ "$prev" != -o ] || out="$arg"
+  prev="$arg"
+done
+echo "npm ${prev##*/}" >>"$GH_LOG"
+if jq -ec --arg n "${prev##*/}" '.responses.npm[$n] // empty | {time: ., versions: .}' "$FIXTURE" >"$out"; then printf 200; else printf 404; fi
+EOF
+chmod +x "$ra_dir/bin/gh" "$ra_dir/bin/curl"
 # ra_collect <config> [refuse]: collects flakemetry; the outcome is {status, state, log, err}.
 ra_collect() {
   local status=0
@@ -3403,6 +3484,40 @@ check "and only a PR whose timeline was read gets its command" \
   "$(jq -c '.[]' <<<"$nc_timeline" | while IFS= read -r s; do
     KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq <<<"$s"
   done | jq -cs .)"
+# Dependabot's PRs and what they lock: #1 and #2 change one lockfile from one
+# base, #3 a lockfile and a script, #4 a workflow, and #5 a lockfile in which
+# npm does not know a release.
+nc_carried='def lock($p): {lockfileVersion: 3, packages: ($p | with_entries(.key |= "node_modules/" + .) | map_values({version: .}))};
+  def open($n; $files): {number: $n, author: {login: "dependabot"}, baseRefOid: ("a" * 40), files: {totalCount: ($files | length),
+    nodes: [$files[] | {path: ., changeType: "MODIFIED"}]}, commits: {nodes: [{commit: {committedDate: "2026-11-11T00:00:00Z", message: "Bump",
+    authors: {nodes: [{user: {login: "dependabot[bot]"}}]}}}]}, comments: {nodes: []}};
+  .responses.prs = [range(1; 6) | {number: ., title: "chore(deps-dev): bump vite from 8.3.7 to 8.3.8", body: "", author: {login: "app/dependabot"},
+    isDraft: false, createdAt: "2026-10-01T00:00:00Z", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [],
+    headRefName: "dependabot/npm_and_yarn/x-\(.)", headRefOid: ("\(.)" * 40), baseRefName: "main", url: "https://github.com/example/flakemetry/pull/\(.)"}]
+  | .responses.pulls.data.repository.pullRequests.nodes = [open(1; ["package.json", "package-lock.json"]), open(2; ["package-lock.json"]),
+      open(3; ["package-lock.json", "build.js"]), open(4; [".github/workflows/ci.yml"]), open(5; ["package-lock.json"])]
+  | .responses.lockfiles = ({("a" * 40): {vite: "8.3.7", qs: "6.1.0"}, ("1" * 40): {vite: "8.3.8", rolldown: "1.2.19", qs: "6.1.0"},
+      ("2" * 40): {vite: "8.3.8", qs: "6.1.0"}, ("3" * 40): {vite: "8.3.8"}, ("5" * 40): {vite: "8.3.8", gone: "1.0.0"}} | map_values(lock(.)))
+  | .responses.npm = {vite: {"8.3.8": "2026-10-20T00:00:00.000Z"}, rolldown: {"1.2.19": "2026-11-11T08:00:00.000Z"}}'
+nc_locks="$(KOGUT_NOW=2026-11-12T12:00:00Z nc_collect "$nc_carried")"
+nc_locks_failed="$(FAKE_LOCK_FAIL=yes nc_collect "$nc_carried")"
+check "collect.sh dates every release an npm PR of Dependabot's newly locks, the ones its title does not name too" \
+  '[.state.repos[0].prs[] | select(.number == (1, 2)) | .new_releases | [.lockfiles, .count, .youngest.name, (.recent | map(.name)), .unread]]
+     == [[["package-lock.json"], 2, "rolldown", ["rolldown"], []], [["package-lock.json"], 1, "vite", [], []]]' "$nc_locks"
+check "a lockfile of the base is read once and npm asked once per package, and nothing is read for a PR that is not only npm's" \
+  "$nc_calls"' (calls("package-lock.json?ref=" + "a" * 40) | length) == 1 and (calls("package-lock.json?ref=") | length) == 4
+     and (calls("npm ") | sort) == ["npm gone", "npm rolldown", "npm vite"]
+     and ([.state.repos[0].prs[] | select(.number == (3, 4)) | .new_releases | [.lockfiles, .unread]]
+       == [range(2) | [[], ["what it carries is not only npm releases, or could not be read"]]])
+     and (.state.repos[0].prs | all(.[]; has("files") or has("base_sha") | not))' "$nc_locks"
+check "so a release out since the PR was opened holds it, an undated one sends it to its head, and one of age holds nothing" \
+  '.repos[0].dependabot_prs | map([.number, .in_cooldown, .cooldown.basis, .cooldown_ends])
+     == [[1, true, "release", "2026-11-14T08:00:00Z"], [2, false, "release", null], [3, true, "head", "2026-11-14T00:00:00Z"],
+         [4, true, "head", "2026-11-14T00:00:00Z"], [5, true, "head", "2026-11-14T00:00:00Z"]]' \
+  "$(jq '.state' <<<"$nc_locks" | KOGUT_NOW=2026-11-12T12:00:00Z jq -f scripts/signals.jq)"
+check "a lockfile that could not be read is undated, never empty" \
+  '[.state.repos[0].prs[] | select(.number == (1, 2, 5)) | .new_releases | .count == 0 and (.unread[0] | startswith("package-lock.json could not be read at the"))]
+     == [true, true, true]' "$nc_locks_failed"
 # Twelve open kogut PRs, more than a list that carries their timelines may hold,
 # each red on a failed run of CI, whose file on main is read whole. The twelfth
 # has a follow-up commit and the owner's review after it.

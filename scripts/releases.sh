@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The releases a lockfile change brings in, and when npm published them. kogut's
-# own PRs wait for the same cooldown as Dependabot's on what they lock, as
-# kogut_prs[] in signals.jq decides: collect.sh reads their lockfiles on GitHub,
-# and fix-lockfile.sh names the youngest release before a PR is opened.
+# PRs and Dependabot's npm PRs wait for one cooldown on what they newly lock, as
+# signals.jq decides: collect.sh reads their lockfiles on GitHub, and
+# fix-lockfile.sh names the youngest release before a PR of kogut's is opened.
 #
 #   ./scripts/releases.sh new <before> <after>
 #   ./scripts/releases.sh published <days>

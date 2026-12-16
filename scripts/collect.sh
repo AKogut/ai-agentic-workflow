@@ -8,7 +8,8 @@
 # what needs attention. The digest is compact JSON, so it fits in one read; pipe
 # it to jq to browse.
 # Read-only — nothing on GitHub is changed. Besides GitHub it reads only the npm
-# registry, for the dates of the releases kogut's own PRs newly lock.
+# registry, for the dates of the releases kogut's and Dependabot's PRs newly
+# lock.
 #
 # It reads with the owner's gh login, or with policy.read_as "app" with a
 # read-only token of the App per repository. What that token may not read is
@@ -165,17 +166,33 @@ not_possible() {
     + (if ($read | length) >= $asked then {oldest_run_at: ([$read[].created_at] | min)} else {} end)' "$runs"
 }
 
-# What one of kogut's PRs newly locks, which the cooldown on kogut's PRs in
-# signals.jq reads: each lockfile the PR changes, read at its head and at the tip
-# of its base, and releases.sh's answer on the releases only the head locks. A
-# lockfile the base does not have locks nothing there. A lockfile kogut does not
-# read, or a read that fails, goes into unread, which holds the PR. npm's
-# answers are shared by the whole run. Prints {lockfiles, count, youngest,
-# recent, unread}.
-export KOGUT_NPM_CACHE="$tmp/npm"
-cooldown="$(kogut_policy cooldown_days)"
-pr_releases() {
-  local full="$1" n="$2" base="$3" head="$4" work="$5" files f name side ref i=0 published
+# A file of a repository at a commit, kept for the run, since the PRs of one
+# repository share their base. Fails with gh's words on stderr.
+file_at() {
+  local full="$1" ref="$2" path="$3" kept part
+  kept="$tmp/files/${full//\//_}/$ref/${path//\//%}"
+  if ! [ -e "$kept" ]; then
+    mkdir -p "${kept%/*}"
+    # Under a name of its own until it is whole, since PRs are read side by side.
+    part="$(mktemp "${kept%/*}/.part.XXXXXX")"
+    if ! gh api -H 'Accept: application/vnd.github.raw+json' "repos/$full/contents/$path?ref=$ref" >"$part"; then
+      rm -f "$part"
+      return 1
+    fi
+    mv "$part" "$kept"
+  fi
+  cat "$kept"
+}
+
+# What a PR of kogut's or Dependabot's newly locks, which the cooldowns in
+# signals.jq read: each lockfile the PR changes, read at its head and at the tip
+# of its base, and the releases only the head locks. A lockfile the base does not
+# have locks nothing there. A lockfile kogut does not read, or a read that fails,
+# goes into unread. $6, when given, is a file with the paths the PR changes, and
+# otherwise they are asked for. Leaves new, lockfiles and unread in $5, for
+# pr_dates.
+pr_locks() {
+  local full="$1" n="$2" base="$3" head="$4" work="$5" files f name side ref i=0
   mkdir -p "$work"
   : >"$work/new"
   : >"$work/unread"
@@ -183,6 +200,8 @@ pr_releases() {
   if ! [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]]; then
     echo "the PR's base or head commit is unknown" >>"$work/unread"
     files=""
+  elif [ -n "${6:-}" ]; then
+    files="$(cat "$6")"
   elif ! files="$(gh api --paginate "repos/$full/pulls/$n/files?per_page=100" \
     --jq '.[] | select(.status != "removed") | .filename' 2>/dev/null)"; then
     echo "the files the PR changes could not be read" >>"$work/unread"
@@ -209,8 +228,7 @@ pr_releases() {
       ref="$base"
       [ "$side" = base ] || ref="$head"
       mkdir -p "$work/$i/$side"
-      if ! gh api -H 'Accept: application/vnd.github.raw+json' "repos/$full/contents/$f?ref=$ref" \
-        >"$work/$i/$side/$name" 2>"$work/err"; then
+      if ! file_at "$full" "$ref" "$f" >"$work/$i/$side/$name" 2>"$work/err"; then
         rm -f "$work/$i/$side/$name"
         if [ "$side" = head ] || ! grep -q 'HTTP 404' "$work/err"; then
           echo "$f could not be read at the $side" >>"$work/unread"
@@ -223,6 +241,15 @@ pr_releases() {
       echo "$f: $(tail -n 1 "$work/err" | sed 's/^releases: //')" >>"$work/unread"
     fi
   done <<<"$files"
+}
+
+# When npm published what pr_locks left in $1, as releases.sh dates it. npm's
+# answers are shared by the whole run, so each package is asked for once. Prints
+# {lockfiles, count, youngest, recent, unread}.
+export KOGUT_NPM_CACHE="$tmp/npm"
+cooldown="$(kogut_policy cooldown_days)"
+pr_dates() {
+  local work="$1" published
   published='{"count": 0, "youngest": null, "recent": [], "unread": []}'
   if [ -s "$work/new" ] &&
     ! published="$("$KOGUT_ROOT/scripts/releases.sh" published "$cooldown" <"$work/new" 2>"$work/err")"; then
@@ -460,10 +487,11 @@ collect_repo() {
         and (.reviews | type) == "array" and (.comments | type) == "array")' >>"$dir/kogut-prs.jsonl" 2>/dev/null || true
   done < <(jq -r --arg app "$app_login" '.[] | select(.author.login == $app) | .number' "$dir/prs.json")
   jq -s . "$dir/kogut-prs.jsonl" >"$dir/kogut-prs.json"
-  # What each of them newly locks, as pr_releases above reads it.
+  # What each of them newly locks, as pr_locks and pr_dates above read it.
   mkdir -p "$dir/releases"
   while read -r pr_n pr_base pr_head; do
-    pr_releases "$full" "$pr_n" "$pr_base" "$pr_head" "$dir/releases/$pr_n" </dev/null |
+    pr_locks "$full" "$pr_n" "$pr_base" "$pr_head" "$dir/releases/$pr_n" </dev/null
+    pr_dates "$dir/releases/$pr_n" </dev/null |
       jq -c --arg n "$pr_n" '{($n): .}' >"$dir/releases/$pr_n.json" || rm -f "$dir/releases/$pr_n.json"
   done < <(jq -r '.[] | "\(.number) \(.baseRefOid) \(.headRefOid)"' "$dir/kogut-prs.json")
   find "$dir/releases" -maxdepth 1 -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/releases.json"
@@ -478,6 +506,8 @@ collect_repo() {
   # this head, so the same command could go out again under the owner's login.
   # A read that fails, or a Dependabot PR it did not return, leaves that PR's
   # timeline unread instead, and signals.jq offers no command or retry for it.
+  # The commits at both ends and the files each PR changes say what to read for
+  # its cooldown, below.
   # shellcheck disable=SC2016 # $owner and $name are GraphQL variables
   gh api graphql -F owner="$owner" -F name="$repo" -f query='
     query($owner: String!, $name: String!) {
@@ -486,6 +516,8 @@ collect_repo() {
           nodes {
             number
             author { login }
+            baseRefOid
+            files(first: 100) { totalCount nodes { path changeType } }
             commits(last: 1) { nodes { commit { committedDate message authors(first: 5) { nodes { user { login } } } } } }
             comments(last: 10) { nodes { author { login } createdAt body } }
           }
@@ -495,23 +527,64 @@ collect_repo() {
       | {number, head_committed_at: .commits.nodes[0].commit.committedDate,
          head_message: .commits.nodes[0].commit.message,
          head_authors: [.commits.nodes[0].commit.authors.nodes[]? | .user.login],
+         base_sha: .baseRefOid,
+         files: (if (.files.totalCount // 101) > 100 then null else [.files.nodes[] | select(.changeType != "DELETED") | .path] end),
          comments: [.comments.nodes[] | {author: {login: .author.login}, createdAt, body: .body[0:500]}]}]' \
     >"$dir/dependabot-prs.json" 2>/dev/null || echo null >"$dir/dependabot-prs.json"
+
+  # What each of Dependabot's npm PRs newly locks, dated as kogut's are, because
+  # Dependabot takes an open PR to a newer release in place: its age says nothing
+  # about the release then (restful-booker-api-testing #146 got one out 16 days
+  # after it was opened). Only a PR that changes npm's files and nothing else is
+  # read, so nothing it carries stays undated and unsaid; for any other, an
+  # action, an image or a gem, unread says that nothing was dated, and
+  # signals.jq goes by the PR's head. The base's lockfiles come first, once for
+  # all the PRs that share them, then each PR's own, six PRs at a time; and they
+  # are dated one after another, so that each package is asked for once.
+  mkdir -p "$dir/carried"
+  local reading=0 lockfile
+  jq -c --slurpfile d "$dir/dependabot-prs.json" '[.[] | select(.author.login == "app/dependabot") | . as $pr
+      | ($d[0] // [])[] | select(.number == $pr.number and (.files | type) == "array" and .files != []
+          and all(.files[]; split("/")[-1] | IN("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml")))
+      | {number, base: (.base_sha // "unknown"), head: $pr.headRefOid, files}]' "$dir/prs.json" >"$dir/npm-prs.json"
+  while IFS=$'\t' read -r pr_base lockfile; do
+    file_at "$full" "$pr_base" "$lockfile" </dev/null >/dev/null 2>&1 &
+  done < <(jq -r '[.[] | .base as $b | .files[] | select(test("^[A-Za-z0-9._/@-]+$")
+      and (split("/")[-1] | IN("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"))) | [$b, .]]
+    | unique[] | select(.[0] | test("^[0-9a-f]{40}$")) | @tsv' "$dir/npm-prs.json")
+  wait
+  while IFS=$'\t' read -r pr_n pr_base pr_head; do
+    jq -r --argjson n "$pr_n" '.[] | select(.number == $n) | .files[]' "$dir/npm-prs.json" >"$dir/carried/$pr_n.files"
+    pr_locks "$full" "$pr_n" "$pr_base" "$pr_head" "$dir/carried/$pr_n" "$dir/carried/$pr_n.files" </dev/null &
+    reading=$((reading + 1))
+    if [ "$reading" -ge 6 ]; then
+      wait
+      reading=0
+    fi
+  done < <(jq -r '.[] | [.number, .base, .head] | @tsv' "$dir/npm-prs.json")
+  wait
+  while IFS= read -r pr_n; do
+    pr_dates "$dir/carried/$pr_n" </dev/null |
+      jq -c --arg n "$pr_n" '{($n): .}' >"$dir/carried/$pr_n.json" || rm -f "$dir/carried/$pr_n.json"
+  done < <(jq -r '.[].number' "$dir/npm-prs.json")
+  find "$dir/carried" -maxdepth 1 -name '*.json' -exec cat {} + | jq -s 'add // {}' >"$dir/carried.json"
   # A kogut PR its own read did not return has its timeline unread, and with no
   # answer on what it locks it counts as unread there too, so it is held rather
   # than passed. A Dependabot PR the read above did not return has its timeline
   # unread.
   jq --slurpfile kogut "$dir/kogut-prs.json" --slurpfile dependabot "$dir/dependabot-prs.json" \
-    --arg app "$app_login" \
-    '($dependabot[0] // []) as $timelines
+    --slurpfile carried "$dir/carried.json" --arg app "$app_login" \
+    '($dependabot[0] // [] | map(del(.files, .base_sha))) as $timelines
     | map(. as $pr | . + ([$kogut[0][], $timelines[] | select(.number == $pr.number)][0] // {})
       | if .author.login == $app then
           (if [$kogut[0][] | select(.number == $pr.number)] == [] then .timeline_unread = true else . end)
           | (if .new_releases == null then
                .new_releases = {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["what the PR locks could not be read"]}
              else . end)
-        elif .author.login == "app/dependabot" and ([$timelines[] | select(.number == $pr.number)] == []) then
-          .timeline_unread = true
+        elif .author.login == "app/dependabot" then
+          (if [$timelines[] | select(.number == $pr.number)] == [] then .timeline_unread = true else . end)
+          | .new_releases = ($carried[0][.number | tostring]
+              // {lockfiles: [], count: 0, youngest: null, recent: [], unread: ["what it carries is not only npm releases, or could not be read"]})
         else . end)' \
     "$dir/prs.json" >"$dir/prs-merged.json" && mv "$dir/prs-merged.json" "$dir/prs.json"
 

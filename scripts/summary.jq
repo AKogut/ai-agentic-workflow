@@ -87,7 +87,7 @@ def dismissable_alert:
     | (.dependabot_prs[] | select(.in_cooldown == true)
         | [.blockers[] | select(startswith("younger than") | not)] as $also
         | {at: (.cooldown_ends // "~"),
-           text: ("\($n) \(link): free \(if .cooldown_ends then "from \(.cooldown_ends | utc)" else "after the cooldown" end)"
+           text: ("\($n) \(link): \(if .cooldown_ends then "free from \(.cooldown_ends | utc)" else "held until what it carries can be dated" end)"
              + (if $also == [] then "" else "; also \($also | join("; "))" end))}),
       # What could not be dated holds a kogut PR with no end, as in digest.jq.
       (.kogut_prs[] | select(.needs == "cooldown")
