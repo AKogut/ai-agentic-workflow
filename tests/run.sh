@@ -273,6 +273,36 @@ check "a digest bump whose tag changed is no digest update" \
 check "a badge quoted below the text Dependabot writes is not read" \
   'pr("delta"; 43) | .semver == null and .digest == null and (.ready_to_merge | not)' "$digest_prs"
 
+# Groups: PR 17 once more, under rows Dependabot writes for an action taken from
+# one commit to another, and titles that count more updates than the body lists.
+group_prs="$(jq '
+  def sha($c): $c * 40;
+  (.repos[] | select(.name == "delta") | .prs) as $prs
+  | ($prs[] | select(.number == 17)) as $base
+  | (.repos[] | select(.name == "delta") | .prs) += [
+      $base + {number: 44, title: "ci(deps): bump the actions group with 2 updates",
+        body: "Updates `actions/checkout` from 7.0.1 to 7.0.2\nUpdates `example/gate` from `\(sha("e"))` to `\(sha("9"))`"},
+      $base + {number: 45, title: "ci(deps): bump the actions group with 2 updates",
+        body: "Updates `actions/checkout` from 7.0.1 to 7.0.2\nUpdates `example/gate` from 4\(sha("e")[1:]) to 9\(sha("a")[1:])"},
+      $base + {number: 46, title: "chore(deps): bump the tools group with 3 updates",
+        body: "Updates `a` from 1.0.0 to 1.0.1\nUpdates `b` from 1.0.0 to 1.0.1"},
+      $base + {number: 47, title: "chore(deps): bump the images group across 3 directories with 1 update",
+        body: "Updates `node` from 26.14.0-slim to 26.15.0-slim\nUpdates `node` from 26.14.0-slim to 26.15.0-slim\nUpdates `node` from 26.13.0-slim to 26.15.0-slim"},
+      $base + {number: 48, title: "ci(deps): bump the actions group with 1 update",
+        body: "Updates `example/gate` from 4\(sha("e")[1:]) to 9\(sha("a")[1:])"},
+      $base + {number: 49, title: "chore(deps): bump the tools group in /app with 2 updates",
+        body: "| Package | From | To |\n| --- | --- | --- |\n| [a](https://x) | `1.0.0` | `1.0.1` |\n| [b](https://x) | `1.0.0` | `1.0.1` |\n"}
+    ]' tests/fixtures/state.json | KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq)"
+check "a group with an action taken from one commit to another is not rated by its other rows alone" \
+  '[pr("delta"; 44, 45) | [.ready_to_merge, .semver, .blockers]]
+     == [range(2) | [false, "patch", ["the versions of 1 of the group'"'"'s 2 updates could not be read"]]]' "$group_prs"
+check "nor is one whose body lists fewer updates than its title counts" \
+  'pr("delta"; 46) | .blockers == ["the versions of 1 of the group'"'"'s 3 updates could not be read"]' "$group_prs"
+check "a group read whole is ready, from its table too, and a package in several directories counts once" \
+  '[pr("delta"; 47, 49) | [.ready_to_merge, .blockers]] == [[true, []], [true, []]]' "$group_prs"
+check "a commit that starts with a digit is no version, so a group of them has none to read" \
+  'pr("delta"; 48) | .semver == null and .updates == [] and .blockers == ["no versions in the title or the body"]' "$group_prs"
+
 echo
 echo "majors split across PRs"
 check "PRs that take one npm scope to a new major point at each other" \
@@ -282,6 +312,26 @@ check "neither part of a split major is ready on its own" \
      and .blockers == ["major split across PRs: take it together with #12"]'
 check "a lone major and green patches are not held back" \
   '[pr("delta"; 13, 14) | .belongs_with == [] and .ready_to_merge] == [true, true]'
+# Majors of PR 14, green and past the cooldown, under the titles of one npm scope
+# in two directories, of @types packages, and of a group across two directories.
+majors_of() { # titles, one per PR from #50; the digest of delta with those PRs alone
+  jq --argjson titles "$(jq -cn '$ARGS.positional' --args "$@")" '(.repos[] | select(.name == "delta") | .prs) |= (
+      (.[] | select(.number == 14)) as $base
+      | [$titles | to_entries[] | $base + {number: (50 + .key), title: .value, body: (if .value | test("group") then
+          "Updates `@otel/core` from 2.1.0 to 3.0.0" else "" end)}])' tests/fixtures/state.json |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+check "one scope taken to a new major in two directories is two upgrades, each whole in its own lockfile" \
+  '[pr("delta"; 50, 51) | [.directory, .semver, .belongs_with, .ready_to_merge]]
+     == [["/app", "major", [], true], ["/web", "major", [], true]]' \
+  "$(majors_of 'chore(deps): bump @otel/core from 2.1.0 to 3.0.0 in /app' 'chore(deps): bump @otel/sdk from 2.1.0 to 3.0.0 in /web')"
+check "in one directory it is still one, and a group across several may be the other half" \
+  '[pr("delta"; 50, 51, 52) | .belongs_with] == [[51, 52], [50, 52], [50, 51]]' \
+  "$(majors_of 'chore(deps): bump @otel/api from 2.1.0 to 3.0.0 in /app' 'chore(deps): bump @otel/sdk from 2.1.0 to 3.0.0 in /app' \
+    'chore(deps): bump the otel group across 2 directories with 1 update')"
+check "majors of two @types packages are two upgrades too" \
+  '[pr("delta"; 50, 51) | [.semver, .belongs_with, .ready_to_merge]] == [["major", [], true], ["major", [], true]]' \
+  "$(majors_of 'chore(deps-dev): bump @types/node from 25.1.0 to 26.0.0' 'chore(deps-dev): bump @types/jest from 29.5.0 to 30.0.0')"
 
 echo
 echo "one release split across PRs"

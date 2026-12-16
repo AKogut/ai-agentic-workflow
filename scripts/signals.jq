@@ -46,21 +46,32 @@ def semver_change($from; $to):
 
 def semver_rank: {patch: 1, minor: 2, major: 3}[.] // 0;
 
+# A version starts with a digit, after an optional v, and a commit or an image
+# digest is no version even when it does: 4e16a98 to 931db63 says nothing about
+# how far the change reaches.
+def a_version: test("^v?[0-9]") and (test("^[0-9a-f]{7,64}$") | not);
+
 # "bump x from 1.2.3 to 2.0.0" → {package, from, to, semver}. Null for group
 # PRs, whose title carries no versions.
 def bump:
   [.title | capture("[Bb]ump (?<package>[^ ]+) from v?(?<from>[0-9][^ ]*) to v?(?<to>[0-9][^ ]*)")] | first
-  | if . == null then null else . + {semver: semver_change(.from; .to)} end;
+  | if . == null or ((.from | a_version) and (.to | a_version) | not) then null
+    else . + {semver: semver_change(.from; .to)} end;
 
 # Dependabot names each update of a group PR in its body, in a table at the top
 # ("| [name](url) | `1.2.3` | `1.3.0` |") and in an "Updates `name` from 1.2.3
 # to 1.3.0" line. A long body is cut short, so some updates are only in the
-# table. One line yields at most one update.
-def body_updates:
+# table. One line yields at most one row, with its versions as written.
+def body_rows:
   splits("\r?\n")
-  | [capture("^Updates `(?<package>[^`]+)` from v?(?<from>[0-9][^ ]*) to v?(?<to>[0-9][^ ]*)$"),
-     capture("^\\| \\[(?<package>[^\\]]+)\\]\\([^)]*\\) \\| `v?(?<from>[0-9][^`]*)` \\| `v?(?<to>[0-9][^`]*)` \\|$")]
+  | [capture("^Updates `(?<package>[^`]+)` from `?(?<from>[^ `]+)`? to `?(?<to>[^ `]+)`?$"),
+     capture("^\\| \\[(?<package>[^\\]]+)\\]\\([^)]*\\) \\| `(?<from>[^`]*)` \\| `(?<to>[^`]*)` \\|$")]
   | first // empty;
+
+# The rows whose two versions can be compared, without their v.
+def body_updates:
+  body_rows | select((.from | a_version) and (.to | a_version))
+  | .from |= ltrimstr("v") | .to |= ltrimstr("v");
 
 def distinct: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
 
@@ -68,6 +79,25 @@ def distinct: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
 # update but never hide one, and the PR is rated by its riskiest update.
 def updates:
   [.body // "" | body_updates] | distinct | map(. + {semver: semver_change(.from; .to)});
+
+# Why a group's reach is not known, or null: a row whose versions cannot be
+# compared, such as an action taken from one commit to another, or fewer updates
+# read than the title's "with 3 updates". Without this the group was rated by
+# the rows that could be read, so a commit of any code passed as part of a
+# patch. A package counts once, as in the title, however many directories list
+# it. A quoted line can only add a reason here, never take one away. The text
+# carries numbers alone, because a blocker goes to a channel.
+def unread_rows:
+  if bump != null then null
+  else
+    ([.body // "" | body_rows | select((.from | a_version) and (.to | a_version) | not) | .package] | unique) as $unread
+    | ([updates[].package] | unique) as $read
+    | ([.title | capture("\\bgroup\\b.* with (?<n>[0-9]+) updates?\\b") | .n | tonumber] | first // 0) as $said
+    | ([$said, ($read + $unread | unique | length)] | max) as $all
+    | (($read - $unread) | length) as $good
+    | if $good >= $all then null
+      else "the versions of \($all - $good) of the group's \($all) update\(if $all == 1 then "" else "s" end) could not be read" end
+  end;
 
 # The part of a Dependabot body that Dependabot writes itself: everything before
 # the first <details>, where the quoted release notes, changelogs and commits
@@ -80,7 +110,6 @@ def own_text: .body // "" | .[:(index("<details>") // length)];
 # blocks and are left out, which can miss a fix but never invent one.
 def own_updates: [(bump // empty | {package, from, to}), (own_text | body_updates)] | distinct;
 
-# The npm scopes ("@opentelemetry") a PR takes to a new major.
 # "bump node from `6bd9ab4` to `454d0b0`": Dependabot moved an image to a new
 # digest of the same tag, as flakemetry #593 took node:26-alpine. The title
 # names two digests and no version, so the PR says what changed only in the
@@ -99,9 +128,12 @@ def digest_bump:
     then {package: $t.package, from: $t.from, to: $t.to, tag: $b.new}
     else null end;
 
+# The npm scopes ("@opentelemetry") a PR takes to a new major. @types is none,
+# as in lockstep_family below: two of its packages that go to a new major are
+# two upgrades.
 def major_scopes:
   [(.bump // empty), .updates[] | select(.semver == "major") | .package
-    | select(startswith("@")) | split("/")[0]] | unique;
+    | select(startswith("@") and (startswith("@types/") | not)) | split("/")[0]] | unique;
 
 # The updates a PR carries: the one its title names, or the ones a group lists.
 # Any other "Updates" line in the body of a PR whose title names its update
@@ -317,18 +349,25 @@ def dependabot_pr($required; $alerts; $p):
         else empty end),
         (if .isDraft then "draft" else empty end),
         (if $held then "younger than the \($p.cooldown_days)-day cooldown" else empty end),
-        (if $semver == null then "no versions in the title or the body" else empty end)
+        (if $semver == null then "no versions in the title or the body"
+         elif $digest == null then (unread_rows // empty) else empty end)
       ]
     };
 
+# Whether two PRs, or the updates they carry, can be about one lockfile: they
+# name the same directory, or one is a group across several, which names none
+# and so may be about any of them.
+def same_directory($a; $b): $a.directory == $b.directory or $a.directory == null or $b.directory == null;
+
 # Majors that one npm scope takes across several PRs (@opentelemetry/core in
 # one, its exporters in another) are one upgrade. Merged one at a time they
-# leave the scope on two majors, so none of the PRs is ready on its own.
+# leave the scope on two majors, so none of the PRs is ready on its own. In two
+# directories they are two upgrades, each whole in its own lockfile.
 def split_majors:
-  (map({number, scopes: major_scopes})) as $s
+  (map({number, directory, scopes: major_scopes})) as $s
   | map(. as $pr
       | ($s[] | select(.number == $pr.number) | .scopes) as $mine
-      | [$s[] | select(.number != $pr.number and any(.scopes[]; IN($mine[]))) | .number] as $with
+      | [$s[] | select(.number != $pr.number and same_directory(.; $pr) and any(.scopes[]; IN($mine[]))) | .number] as $with
       | .belongs_with = $with
       | if $with == [] then . else
           .blockers += ["major split across PRs: take it together with \($with | map("#\(.)") | join(", "))"]
@@ -353,8 +392,7 @@ def split_lockstep:
   | map(. as $pr
       | [$sets[] | select(.number == $pr.number) | . as $x
           | [$sets[] | select(.number != $x.number and .family == $x.family and .to == $x.to
-              and .packages != $x.packages
-              and (.directory == $x.directory or .directory == null or $x.directory == null))] as $o
+              and .packages != $x.packages and same_directory(.; $x))] as $o
           | select(any($o[]; .number | IN(($pr.belongs_with // [])[]) | not))
           | {to: $x.to, packages: ([$x.packages[], $o[].packages[]] | unique), with: ($o | map(.number) | unique)}] as $splits
       | .moves_with = ([$splits[].with[]] | unique)
