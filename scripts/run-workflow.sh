@@ -13,7 +13,9 @@
 #
 # <workflow file> is the path the digest shows, .github/workflows/<name>.yml.
 # The App's token for this carries actions: write and nothing else. A dispatch
-# runs the default branch, with the workflow's default inputs.
+# runs the default branch. A workflow that takes inputs is started only with at
+# least one of them named, because a run with the defaults may not do the work
+# that failed.
 #
 # --input <name>=<value>, once per input, passes inputs to a dispatch. Inputs
 # reach `run:` steps and `runs-on`, so a value of kogut's choosing would be a way
@@ -267,7 +269,11 @@ verdict="$(jq -c --arg repo "$repo" --arg path "$path" '
 
 error="$(jq -r '.error // empty' <<<"$verdict")"
 [ -z "$error" ] || die "$repo $path: $error"
-proposed="$(jq -r '.action.name // empty' <<<"$verdict")"
+# A workflow that takes inputs is not started with their defaults, so the rules
+# name a reason for a run and no action (`dispatch_with_inputs`). A dispatch with
+# an input named is the run they leave room for.
+proposed="$(jq -r --argjson given "$inputs" '
+  .action.name // (if .dispatch_with_inputs != null and $given != {} then "dispatch" else empty end)' <<<"$verdict")"
 held="$(jq -r '.held // empty' <<<"$verdict")"
 [ "$proposed" = "$action" ] || die "$repo $path: the rules call for ${proposed:-no action}, not $action${held:+: $held}"
 id="$(jq -r '.id' <<<"$verdict")"
@@ -275,7 +281,7 @@ id="$(jq -r '.id' <<<"$verdict")"
 run="$(jq -r '.latest_run.id // empty' <<<"$verdict")"
 branch="$(jq -r '.branch' <<<"$verdict")"
 name="$(jq -r '.name' <<<"$verdict")"
-reason="$(jq -r '.action.reason' <<<"$verdict")"
+reason="$(jq -r '(.action // .dispatch_with_inputs).reason' <<<"$verdict")"
 if [ "$inputs" != '{}' ]; then
   read_workflow "$branch"
   check_inputs "$branch"

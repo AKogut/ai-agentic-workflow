@@ -575,7 +575,8 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # collection is that snapshot instead, as signals.jq judges it, and gh lists
 # RW_RUNS as a workflow's runs on a PR's head. RW_COOLDOWN is the cooldown of
 # PR #9, and RW_TIP the commit its branch is on by the time of the dispatch, or
-# "fail" for a tip GitHub does not give.
+# "fail" for a tip GitHub does not give. RW_RED is what the rules say of ios.yml
+# when it is not a plain dispatch.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
 cp -R scripts kogut.config.json "$rw_dir/"
@@ -587,11 +588,13 @@ if [ -n "${RW_SNAPSHOT:-}" ]; then
   KOGUT_NOW=2026-10-30T12:00:00Z jq -f "$(dirname "$0")/signals.jq" "$KOGUT_STATE"
   exit
 fi
+red="${RW_RED:-}"
+[ -n "$red" ] || red='"held": null, "action": {"name": "dispatch", "reason": "the last run was on an older commit"}'
 echo '{"repos": [{"name": "mobile-task-manager-automation",
   "workflows": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "state": "active"}]}]}' >"$KOGUT_STATE"
 echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "default_branch": "main",
-  "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "held": null, "latest_run": {"id": 70},
-    "action": {"name": "dispatch", "reason": "the last run was on an older commit"}}],
+  "ci_failing": [{"id": 7, "name": "iOS build", "path": ".github/workflows/ios.yml", "latest_run": {"id": 70},
+    '"$red"'}],
   "workflows_disabled": [],
   "dependabot_prs": [{"number": 5, "branch": "dependabot/npm_and_yarn/x", "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "checks": "red", "command": null, "retry": null, "timeline_unread": true, "in_cooldown": false}],
@@ -719,6 +722,18 @@ check "one whose cooldown is over is" \
 check "without inputs the body carries only the ref, and the default branch's file is not read" \
   '.status == 0 and (.body | fromjson) == {ref: "main"} and (.gh | contains("/contents/") | not)' \
   "$(rw_run choice.yml dispatch)"
+rw_takes='"action": null, "held": "its workflow_dispatch takes inputs", "dispatch_with_inputs": {"reason": "the last run was on an older commit"}'
+check "a workflow that takes inputs is refused without one, and the refusal says why" \
+  "$refused"' and (.out | contains("the rules call for no action, not dispatch: its workflow_dispatch takes inputs"))' \
+  "$(RW_RED="$rw_takes" rw_run choice.yml dispatch)"
+check "with one named it is started, for the reason the rules keep" \
+  '.[0].status == 0 and (.[0].out | contains("on mobile-task-manager-automation, the last run was on an older commit\ninputs: runner=xcode-27"))
+   and .[1].status == 0 and (.[1].body | fromjson) == {ref: "main", inputs: {runner: "xcode-27"}}' \
+  "$({ RW_RED="$rw_takes" rw_run choice.yml dispatch --input runner=xcode-27 --dry-run
+       RW_RED="$rw_takes" rw_run choice.yml dispatch --input runner=xcode-27; } | jq -cs .)"
+check "an input names no run the rules hold for another reason" \
+  "$refused"' and (.out | contains("the rules call for no action, not dispatch: its file could not be read"))' \
+  "$(RW_RED='"action": null, "held": "its file could not be read"' rw_run choice.yml dispatch --input runner=xcode-27)"
 check "the body is built by jq, so a quote in an option stays inside its value" \
   '.status == 0 and (.body | fromjson) == {ref: "main", inputs: {label: "say \"hi\""}}' \
   "$(rw_run quoted.yml dispatch --input 'label=say "hi"')"
