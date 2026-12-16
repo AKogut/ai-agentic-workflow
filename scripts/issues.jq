@@ -104,6 +104,13 @@ def closing($today):
      else "the finding is gone." end)
   + " Closing.";
 
+# Whether a setting the hygiene finding is judged from could not be read: the
+# gap it would show is missing from the list then, not gone. GitHub leaves the
+# two merge settings out (null) for a reader that may not see them.
+def hygiene_unread:
+  .required_checks_unread == true or .dependabot_alerts == "unavailable"
+  or .dependabot_config == null or .auto_merge == null or .delete_branch_on_merge == null;
+
 # $d: the repository's digest; $issues: [{number, title, url, body, key}] for
 # open issues the App filed with the kogut label; $texts: {slug: diagnosis}.
 # One step per finding and per orphaned issue:
@@ -115,7 +122,8 @@ def closing($today):
 #           kogut could not judge this run, or a secrets, alerts, startup or
 #           social preview finding when what it rests on could not be read in
 #           full (for alerts, the alerts, or Dependabot's runs while a medium
-#           alert is open), is not gone, so its issue is kept. Neither is a release
+#           alert is open), is not gone, so its issue is kept. Neither are the
+#           hygiene gaps while a setting they come from is unread, or a release
 #           finding whose work still waits while a version PR is open: the PR
 #           can still be closed unmerged. A release finding in a repository
 #           policy.release_ignore names is closed, and its comment says why.
@@ -136,6 +144,7 @@ def plan($d; $issues; $texts; $today; $home):
       | if (.key == "runtime:node" and ($d.runtime.judged | not))
           or (.key == "secrets:age" and $d.secrets.status != "ok")
           or (.key == "alerts" and $d.hygiene.dependabot_alerts == "unavailable")
+          or (.key == "hygiene" and ($d.hygiene | hygiene_unread))
           or (.key == "alerts" and ($d.alerts.by_severity.medium // 0) > 0
               and ($d.alerts.not_possible_status // "ok") != "ok")
           or ((.key | startswith("ci:startup:")) and ($d.ci_startup.status // "unavailable") != "ok")

@@ -13,7 +13,9 @@
 #
 # <workflow file> is the path the digest shows, .github/workflows/<name>.yml.
 # The App's token for this carries actions: write and nothing else. A dispatch
-# runs the default branch, with the workflow's default inputs.
+# runs the default branch. A workflow that takes inputs is started only with at
+# least one of them named, because a run with the defaults may not do the work
+# that failed.
 #
 # --input <name>=<value>, once per input, passes inputs to a dispatch. Inputs
 # reach `run:` steps and `runs-on`, so a value of kogut's choosing would be a way
@@ -24,11 +26,14 @@
 # With --pr it runs the branch of one PR instead, for a check the PR itself does
 # not get, such as an E2E suite that runs only by hand. Only Dependabot's and
 # kogut's own PRs qualify. Such a run has the repository's secrets, which
-# Dependabot's own runs do not, so a Dependabot PR must be past its cooldown,
-# and a PR that changes .github/workflows/ needs --workflows, for the owner to
-# see in the prompt. It refuses while a run is going on the PR's head or after
-# one has passed there, and past policy.pr_run_limit runs by the App on that
-# head. Those are the rules for this; signals.jq only names the cooldown.
+# Dependabot's own runs do not, so the PR must be past its cooldown: for a kogut
+# PR that is the one on what its lockfiles lock. A PR that changes
+# .github/workflows/ needs --workflows, for the owner to see in the call. It
+# refuses while a run is going on the PR's head or after one has passed there,
+# and past policy.pr_run_limit runs by the App on that head. GitHub starts a
+# branch, not a commit, so the branch's tip is read again just before, and one
+# that is no longer the head judged here stops it. Those are the rules for this;
+# signals.jq only names the cooldown.
 #
 # rerun --pr retries the failed jobs of the workflow's failed run on the head of
 # a red PR of Dependabot's or kogut's, when signals.jq names that run in the
@@ -153,6 +158,13 @@ if [ -n "$pr" ]; then
         + if .timeline_unread == true then ", its head commit and comments could not be read: try again" else "" end' <<<"$verdict"))${held:+, and hold back $held}"
   elif [ "$(jq -r '.in_cooldown // false' <<<"$verdict")" = true ]; then
     die "$repo #$pr is still in its cooldown: a run on its branch has the repository's secrets"
+  else
+    # A kogut PR, the only kind with needs, waits for what its lockfiles lock.
+    held="$(jq -r 'select(has("needs") and .cooldown.held == true) | .cooldown
+      | [(.until // empty | "until \(.)"), ((.unread // [])[:3][] | "not dated: \(.)")]
+      | if . == [] then "held" else join("; ") end' <<<"$verdict")"
+    [ -z "$held" ] ||
+      die "$repo #$pr is still in the cooldown on what it locks ($held): a run on its branch has the repository's secrets"
   fi
   branch="$(jq -r '.branch' <<<"$verdict")"
   head="$(jq -r '.head' <<<"$verdict")"
@@ -229,6 +241,13 @@ if [ -n "$pr" ]; then
   token="$(kogut_app_token "$repo" '{"actions":"write"}')"
   [ -n "$token" ] || die "no token from the kogut App for $repo"
 
+  # The last read before the dispatch, so that a push since the collection does
+  # not run code nobody judged with the repository's secrets.
+  tip="$(gh api "repos/$full/git/ref/heads/$branch" --jq .object.sha)" ||
+    die "$repo #$pr: the tip of $branch could not be read: nothing was started, try again"
+  [ "$tip" = "$head" ] ||
+    die "$repo #$pr: $branch moved from ${head:0:7} to ${tip:0:7} since it was judged: nothing was started, run this again"
+
   if [ "$dry_run" = true ]; then
     echo "would dispatch: $name ($path) on $repo #$pr, branch $branch at ${head:0:7}"
     [ -z "$shown" ] || echo "inputs: $shown"
@@ -250,7 +269,11 @@ verdict="$(jq -c --arg repo "$repo" --arg path "$path" '
 
 error="$(jq -r '.error // empty' <<<"$verdict")"
 [ -z "$error" ] || die "$repo $path: $error"
-proposed="$(jq -r '.action.name // empty' <<<"$verdict")"
+# A workflow that takes inputs is not started with their defaults, so the rules
+# name a reason for a run and no action (`dispatch_with_inputs`). A dispatch with
+# an input named is the run they leave room for.
+proposed="$(jq -r --argjson given "$inputs" '
+  .action.name // (if .dispatch_with_inputs != null and $given != {} then "dispatch" else empty end)' <<<"$verdict")"
 held="$(jq -r '.held // empty' <<<"$verdict")"
 [ "$proposed" = "$action" ] || die "$repo $path: the rules call for ${proposed:-no action}, not $action${held:+: $held}"
 id="$(jq -r '.id' <<<"$verdict")"
@@ -258,7 +281,7 @@ id="$(jq -r '.id' <<<"$verdict")"
 run="$(jq -r '.latest_run.id // empty' <<<"$verdict")"
 branch="$(jq -r '.branch' <<<"$verdict")"
 name="$(jq -r '.name' <<<"$verdict")"
-reason="$(jq -r '.action.reason' <<<"$verdict")"
+reason="$(jq -r '(.action // .dispatch_with_inputs).reason' <<<"$verdict")"
 if [ "$inputs" != '{}' ]; then
   read_workflow "$branch"
   check_inputs "$branch"
