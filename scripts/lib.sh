@@ -441,6 +441,18 @@ kogut_feature_size() {
   [ "$files" -le "$max_files" ] || die "this feature changes $files files, and the limit is $max_files: split it"
 }
 
+# What the owner said on a PR, from gh's JSON with reviews and comments: each
+# comment, and each review but an approval, as {what, at}, oldest first, the ones
+# signals.jq counts as feedback. A review the owner has not submitted yet has no
+# date and is left out. Fails when the JSON carries neither list, so a read
+# without them cannot pass for an owner who said nothing.
+kogut_owner_words() {
+  jq -c --arg owner "$(kogut_owner)" '[
+      (.comments[] | select(.author.login == $owner) | {what: "a comment", at: .createdAt}),
+      (.reviews[] | select(.author.login == $owner and .state != "APPROVED") | {what: "a review (\(.state))", at: .submittedAt})]
+    | map(select(.at != null)) | sort_by(.at)' <<<"$1"
+}
+
 # The fixes in progress in a repository, one slug per line: a worktree exists from
 # fix-start.sh until the PR opens or the fix is discarded.
 kogut_fix_worktrees() {

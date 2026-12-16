@@ -3536,7 +3536,8 @@ lc_check "and the summary does not hand it to the owner" \
 
 # fix-start.sh --refresh and update-fix-pr.sh, against a repository of the test's
 # own and a gh that keeps GitHub's side of it: PR #7 from kogut/vite into main,
-# and the Git database API, which builds real objects in the test's origin.
+# and the Git database API, which builds real objects in the test's origin. What
+# was said on the PR is in the file said, and RF_COMPARE=fail fails a comparison.
 rf_dir="$(mktemp -d)"
 rf_git() { git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main -c commit.gpgsign=false "$@"; }
 rf_o() { git --git-dir="$rf_dir/origin.git" "$@"; }
@@ -3597,9 +3598,10 @@ out() { if [ -n "$filter" ]; then jq -r "$filter" <<<"$1"; else printf '%s\n' "$
 if [ "$1" = pr ]; then
   head="$(g rev-parse refs/heads/kogut/vite)"
   # The PR's commits are the ones on its branch that main does not have.
-  out "$(jq -n --arg h "$head" --argjson n "$(g rev-list --count --first-parent "refs/heads/main..$head")" \
+  out "$(jq -n --arg h "$head" --argjson n "$(g rev-list --count --first-parent "refs/heads/main..$head")" --slurpfile said "$RF_SAID" \
     '{state: "OPEN", author: {login: "app/kogut-agent"}, headRefName: "kogut/vite", headRefOid: $h, baseRefName: "main",
       url: "https://github.test/flakemetry/pull/7", body: "", files: [],
+      comments: ($said[0].comments // []), reviews: ($said[0].reviews // []),
       commits: [range($n) | {authors: [{login: "kogut-agent[bot]"}]}]}')"
   exit 0
 fi
@@ -3641,9 +3643,10 @@ case "$method $path" in
 esac
 EOF
 chmod +x "$rf_dir/kogut/bin/gh"
+echo '{}' >"$rf_dir/said"
 rf_run() { # the status and output of one call in the copy, as JSON
   local status=0 out
-  out="$(env -u GH_TOKEN RF_ORIGIN="$rf_dir/origin.git" RF_LOG="$rf_dir/gh.log" RF_COMMENT="$rf_dir/comment" \
+  out="$(env -u GH_TOKEN RF_ORIGIN="$rf_dir/origin.git" RF_LOG="$rf_dir/gh.log" RF_COMMENT="$rf_dir/comment" RF_SAID="$rf_dir/said" \
     KOGUT_HOLD_FILE=/nonexistent PATH="$rf_dir/kogut/bin:$PATH" "$rf_dir/kogut/scripts/$1" "${@:2}" 2>&1)" || status=$?
   jq -cn --argjson status "$status" --arg out "$out" '{$status, $out}'
 }
@@ -3656,7 +3659,7 @@ check "a refresh merges the base into the worktree, takes its lockfile and names
   "$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
 check "nothing is committed, and the marker pins the head and the commit of the base" \
   '.head == "'"$rf_pr"'" and .lock == "lock: 2" and .notes == "notes, edited on main"
-     and .marker == {number: 7, head: "'"$rf_pr"'", base: "'"$rf_base"'", base_branch: "main", conflicts: ["app.txt"], lockfiles: ["pnpm-lock.yaml"]}' \
+     and .marker == {number: 7, head: "'"$rf_pr"'", owner_spoke: "", base: "'"$rf_base"'", base_branch: "main", conflicts: ["app.txt"], lockfiles: ["pnpm-lock.yaml"]}' \
   "$(jq -n --arg head "$(git -C "$rf_wt" rev-parse HEAD)" --arg lock "$(cat "$rf_wt/pnpm-lock.yaml")" \
     --arg notes "$(cat "$rf_wt/notes.md")" --slurpfile marker "$rf_wt.pr" '{$head, $lock, $notes, marker: $marker[0]}')"
 printf 'build: merge main and write the lockfile again\n\nmain moved on, so this takes it in.\n' >"$rf_wt.md"
@@ -3713,10 +3716,59 @@ rf_again="$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
 check "a PR that holds the base already has nothing to refresh, and no worktree is left" \
   '.status != 0 and (.out | contains("#7 already holds main at '"${rf_base:0:7}"': there is nothing to refresh")) and .worktree == "gone"' \
   "$(jq -c --arg w "$([ -e "$rf_wt" ] && echo there || echo gone)" '. + {worktree: $w}' <<<"$rf_again")"
-# A plain follow-up is still one commit on top of the head.
+# A plain follow-up is still one commit on top of the head. The owner asked for
+# it before it starts, and what the owner writes after that stops it.
+rf_owner="$(jq -r .owner kogut.config.json)"
+rf_say() { # what is on the PR besides that request: a jq object with comments and reviews
+  local more="${1:-}"
+  [ -n "$more" ] || more='{}'
+  jq -n --arg owner "$rf_owner" "($more)"' as $more
+    | {comments: ([{author: {login: $owner}, createdAt: "2026-12-01T10:00:00Z", body: "add the fourth line"}] + ($more.comments // [])),
+       reviews: ($more.reviews // [])}' >"$rf_dir/said"
+}
+rf_say
 rf_run fix-start.sh flakemetry --pr 7 >/dev/null
+check "a follow-up records when the owner last spoke, by GitHub's date" \
+  '.owner_spoke == "2026-12-01T10:00:00Z"' "$(cat "$rf_wt.pr")"
 printf 'one\nTWO\nthree\nfour\n' >"$rf_wt/app.txt"
 printf 'fix: add the fourth line\n\nThe fourth line was missing.\n' >"$rf_wt.md"
+check "what the owner had said by then is what it answers" \
+  '.status == 0 and (.out | contains("not pushed: --dry-run"))' "$(rf_run update-fix-pr.sh flakemetry vite --dry-run)"
+rf_stopped='.status != 0 and .branch == "'"$rf_new"'" and (.log | test(" -X (POST|PATCH) ") | not)
+  and (.out | contains("Read it (./scripts/pr-feedback.sh flakemetry 7) and start again: ./scripts/fix-start.sh flakemetry vite --discard, then ./scripts/fix-start.sh flakemetry --pr 7"))'
+rf_try() { # update-fix-pr.sh with these flags, then where the branch is and what gh was asked
+  local got
+  : >"$rf_dir/gh.log"
+  got="$(rf_run update-fix-pr.sh flakemetry vite "$@")"
+  jq -c --arg branch "$(rf_o rev-parse refs/heads/kogut/vite)" --rawfile log "$rf_dir/gh.log" '. + {$branch, $log}' <<<"$got"
+}
+rf_say '{comments: [{author: {login: $owner}, createdAt: "2026-12-01T10:05:00Z", body: "and a fifth"}]}'
+for flags in '' '--dry-run'; do
+  # shellcheck disable=SC2086 # no flag is no argument
+  check "a comment the owner wrote after the start stops the push, and is named${flags:+: $flags}" \
+    "$rf_stopped"' and (.out | contains("the owner wrote on #7 after this worktree started: a comment at 2026-12-01T10:05:00Z."))' \
+    "$(rf_try $flags)"
+done
+rf_say '{reviews: [{author: {login: $owner}, submittedAt: "2026-12-01T10:06:00Z", state: "CHANGES_REQUESTED", body: ""}]}'
+check "so does a review that asks for changes" \
+  "$rf_stopped"' and (.out | contains("a review (CHANGES_REQUESTED) at 2026-12-01T10:06:00Z."))' "$(rf_try)"
+printf 'one\nTWO\nthree\n' >"$rf_wt/app.txt"
+for flags in '--comment-only' '--comment-only --dry-run'; do
+  # shellcheck disable=SC2086 # the flags are split on purpose
+  check "and neither goes past with only a comment: $flags" "$rf_stopped" "$(rf_try $flags)"
+done
+printf 'one\nTWO\nthree\nfour\n' >"$rf_wt/app.txt"
+rf_say '{comments: [{author: {login: "somebody"}, createdAt: "2026-12-01T10:07:00Z", body: "nice"}],
+  reviews: [{author: {login: $owner}, submittedAt: "2026-12-01T10:07:00Z", state: "APPROVED", body: ""},
+    {author: {login: $owner}, submittedAt: null, state: "PENDING", body: "not sent yet"}]}'
+check "an approval, a review not sent yet and somebody else's comment stop nothing" \
+  '.status == 0 and (.out | contains("not pushed: --dry-run"))' "$(rf_try --dry-run)"
+cp "$rf_wt.pr" "$rf_dir/marker"
+jq 'del(.owner_spoke)' "$rf_dir/marker" >"$rf_wt.pr"
+check "a worktree that does not say when the owner last spoke has to start again" \
+  '.status != 0 and .log == "" and (.out | contains("fix flakemetry/vite does not say when the owner last spoke on #7")
+     and contains("start again: ./scripts/fix-start.sh flakemetry vite --discard"))' "$(rf_try --dry-run)"
+cp "$rf_dir/marker" "$rf_wt.pr"
 rf_plain="$(rf_run update-fix-pr.sh flakemetry vite)"
 check "a follow-up without a refresh is one commit on top of the head, measured from it" \
   '.status == 0 and (.out | contains("follow-up 2 of 3, as kogut-agent[bot])")) and .parents == .head + " '"$rf_new"'"

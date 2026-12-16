@@ -12,6 +12,10 @@
 # and, after a blank line, the comment for the PR. The commit goes on top of
 # the head the worktree started from, and the branch moves only as a fast
 # forward from that head, so nothing anyone pushed meanwhile is overwritten.
+# Nothing goes out either, a comment and a dry run included, once the owner has
+# written on the PR, an approval aside, after the worktree started: signals.jq
+# takes whatever came before kogut's latest commit or comment as answered, so
+# the request would be lost. Start again, with it read.
 # After policy.followup_limit follow-up commits the script refuses: the owner
 # takes over. A feature's PR has its own limit, policy.feature.followup_limit,
 # because CI is the only place its code runs, and it still may not change
@@ -54,6 +58,10 @@ marker="$worktree.pr"
 [ -f "$marker" ] || die "fix $repo/$slug does not follow up a PR: start it with fix-start.sh $repo --pr <number>"
 number="$(jq -r '.number' "$marker")"
 head="$(jq -r '.head' "$marker")"
+again="start again: ./scripts/fix-start.sh $repo $slug --discard, then ./scripts/fix-start.sh $repo --pr $number$(jq -r 'if .base then " --refresh" else "" end' "$marker")"
+# When the owner had last spoken, as fix-start.sh read it, and "" for never.
+spoke="$(jq -er '.owner_spoke | strings | select(. == "" or test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' "$marker")" ||
+  die "fix $repo/$slug does not say when the owner last spoke on #$number, so a newer request could be lost; $again"
 [ "$(git -C "$worktree" rev-parse HEAD)" = "$head" ] || die "the worktree is no longer at the head it started from"
 # A refresh: the commit of the base branch that fix-start.sh merged in.
 base="$(jq -r '.base // empty' "$marker")"
@@ -89,11 +97,15 @@ full="$(kogut_owner)/$repo"
 kogut_read_env "$repo"
 branch="kogut/$slug"
 limit="$(kogut_policy followup_limit)"
-pr="$(gh pr view "$number" -R "$full" --json state,author,headRefName,headRefOid,baseRefName,url,commits,body,files)"
+pr="$(gh pr view "$number" -R "$full" --json state,author,headRefName,headRefOid,baseRefName,url,commits,body,files,reviews,comments)"
 [ "$(jq -r '.state' <<<"$pr")" = OPEN ] || die "#$number is not open"
 [ "$(jq -r '.author.login' <<<"$pr")" = "app/$(kogut_app_slug)" ] || die "#$number is not kogut's PR"
 [ "$(jq -r '.headRefName' <<<"$pr")" = "$branch" ] || die "#$number is not on $branch"
 [ "$(jq -r '.headRefOid' <<<"$pr")" = "$head" ] || die "#$number moved since the worktree started; start again"
+said="$(kogut_owner_words "$pr")"
+said="$(jq -r --arg spoke "$spoke" '[.[] | select(.at > $spoke) | "\(.what) at \(.at)"] | join(", ")' <<<"$said")"
+[ -z "$said" ] ||
+  die "the owner wrote on #$number after this worktree started: $said. Read it (./scripts/pr-feedback.sh $repo $number) and $again"
 if [ -n "$base" ]; then
   [ "$(jq -r '.baseRefName' <<<"$pr")" = "$base_branch" ] || die "#$number no longer targets $base_branch; start again"
   # The second parent must be a commit of the PR's base branch as GitHub has it

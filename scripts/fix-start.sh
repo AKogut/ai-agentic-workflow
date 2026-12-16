@@ -16,6 +16,10 @@
 # comment for the PR). The checkout is detached and nothing is committed
 # locally: the commit is made on GitHub, as the kogut App.
 #
+# A follow-up also records, in .kogut/fixes/<repo>/<slug>.pr, the head it starts
+# from and when the owner last spoke on the PR, by GitHub's own dates, so that
+# update-fix-pr.sh can tell when the owner has written since.
+#
 # --refresh is for a PR that conflicts with its base. A commit on top of its
 # head cannot settle that, because GitHub measures the conflict from the commit
 # where the branch left the base. So the tip of the base is merged into the
@@ -61,11 +65,12 @@ if [ "$2" = --pr ]; then
   number="$3"
   [[ "$number" =~ ^[0-9]+$ ]] || die "PR number must be numeric: $number"
   kogut_read_env "$repo"
-  pr="$(gh pr view "$number" -R "$(kogut_owner)/$repo" --json state,author,headRefName,headRefOid,baseRefName)"
+  pr="$(gh pr view "$number" -R "$(kogut_owner)/$repo" --json state,author,headRefName,headRefOid,baseRefName,reviews,comments)"
   [ "$(jq -r '.state' <<<"$pr")" = OPEN ] || die "#$number is not open"
   [ "$(jq -r '.author.login' <<<"$pr")" = "app/$(kogut_app_slug)" ] || die "#$number is not kogut's PR"
   branch="$(jq -r '.headRefName' <<<"$pr")"
   head="$(jq -r '.headRefOid' <<<"$pr")"
+  spoke="$(kogut_owner_words "$pr" | jq -r 'last | .at // ""')"
   slug="${branch#kogut/}"
   [ "$branch" = "kogut/$slug" ] && [[ "$slug" =~ $slug_re ]] || die "#$number is on $branch, not on a kogut/<slug> branch"
   worktree="$KOGUT_HOME/.kogut/fixes/$repo/$slug"
@@ -83,8 +88,9 @@ if [ "$2" = --pr ]; then
   fi
   git -C "$dir" worktree add --quiet --detach "$worktree" "$head"
   if [ "$refresh" = false ]; then
-    # update-fix-pr.sh reads this to push on top of exactly this head.
-    jq -n --argjson n "$number" --arg h "$head" '{number: $n, head: $h}' >"$worktree.pr"
+    # update-fix-pr.sh reads this to push on top of exactly this head, and only
+    # while the owner has written nothing new.
+    jq -n --argjson n "$number" --arg h "$head" --arg s "$spoke" '{number: $n, head: $h, owner_spoke: $s}' >"$worktree.pr"
     echo "worktree: $worktree"
     echo "follows up: #$number at ${head:0:7}, branch $branch"
     echo "text: $worktree.md (the commit message, a blank line, then the comment for the PR)"
@@ -118,9 +124,9 @@ if [ "$2" = --pr ]; then
   done <<<"$unmerged"
   # update-fix-pr.sh reads this to push on top of exactly this head, as a merge
   # of exactly this commit of the base.
-  jq -n --argjson n "$number" --arg h "$head" --arg b "$base" --arg bb "$base_branch" \
+  jq -n --argjson n "$number" --arg h "$head" --arg s "$spoke" --arg b "$base" --arg bb "$base_branch" \
     --argjson conflicts "$conflicts" --argjson lockfiles "$lockfiles" \
-    '{number: $n, head: $h, base: $b, base_branch: $bb, conflicts: $conflicts, lockfiles: $lockfiles}' >"$worktree.pr"
+    '{number: $n, head: $h, owner_spoke: $s, base: $b, base_branch: $bb, conflicts: $conflicts, lockfiles: $lockfiles}' >"$worktree.pr"
   echo "worktree: $worktree"
   echo "follows up: #$number at ${head:0:7}, branch $branch"
   echo "merged in: $base_branch at ${base:0:7}, not committed"
