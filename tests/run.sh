@@ -1705,6 +1705,12 @@ mkdir -p "$size_dir/app"
 seq 1 5000 >"$size_dir/app/pnpm-lock.yaml"
 git -C "$size_dir" add -A
 check "a lockfile does not count" '. == "fits\n"' "$(size_of)"
+# A name outside ASCII, which git quotes unless it is asked not to.
+accented=$'caf\303\251'
+mkdir "$size_dir/$accented"
+seq 1 5000 >"$size_dir/$accented/package-lock.json"
+git -C "$size_dir" add -A
+check "nor does one in a directory git would quote" '. == "fits\n"' "$(size_of)"
 seq 1 1600 >"$size_dir/small.txt"
 git -C "$size_dir" add -A
 check "too many lines are refused" 'contains("changes 1600 lines") and contains("split it")' "$(size_of)"
@@ -2642,6 +2648,26 @@ mkdir -p "$stage_dir/repo/app/.claude/workflows"
 echo x >"$stage_dir/repo/app/.claude/workflows/kogut-agents.js"
 check "and one that adds a workflow, which says which agents start" \
   'contains("the fix changes app/.claude/workflows/kogut-agents.js")' "$(staged)"
+unstage
+# git quotes a name outside ASCII unless it is asked not to, and the rules above
+# then miss it.
+mkdir -p "$stage_dir/repo/.claude/agents"
+echo x >"$stage_dir/repo/.claude/agents/$accented.md"
+check "an agent whose name git would quote is refused like any other" \
+  'contains("the fix changes .claude/agents/'"$accented"'.md")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/.github/workflows"
+echo x >"$stage_dir/repo/.github/workflows/$accented.yml"
+check "so is a workflow file without --workflows" \
+  'contains("the fix changes .github/workflows/: pass --workflows")' "$(staged)"
+unstage
+echo x >"$stage_dir/repo/$accented.orig"
+check "and a leftover copy" 'contains("the fix adds '"$accented"'.orig")' "$(staged)"
+unstage
+mkdir -p "$stage_dir/repo/other/.Claude"
+echo '{}' >"$stage_dir/repo/other/.Claude/Settings.json"
+check "settings in another case are the same file on macOS, and are refused" \
+  'contains("the fix changes other/.Claude/Settings.json")' "$(staged)"
 unstage
 mkdir -p "$stage_dir/repo/.claude/skills/kogut" "$stage_dir/repo/scripts"
 echo x >"$stage_dir/repo/.claude/skills/kogut/SKILL.md"
@@ -3706,6 +3732,30 @@ rf_empty="$(rf_run update-fix-pr.sh flakemetry vite)"
 check "a refresh that would leave the PR empty is not pushed" \
   '.status != 0 and (.out | contains("nothing of #7 is left once main is merged in")) and .branch == .before' \
   "$(jq -c --arg branch "$(rf_o rev-parse refs/heads/kogut/vite)" --arg before "$(jq -r .head "$rf_wt.pr")" '. + {$branch, $before}' <<<"$rf_empty")"
+# Both sides add the same two files in a directory whose name git would quote.
+rf_run fix-start.sh flakemetry vite --discard >/dev/null
+(
+  cd "$rf_dir/clone"
+  rf_git fetch -q origin
+  for side in main kogut/vite; do
+    rf_git checkout -q -B "$side" "origin/$side"
+    mkdir "$accented"
+    printf 'lock: %s\n' "$side" >"$accented/pnpm-lock.yaml"
+    printf 'as on %s\n' "$side" >"$accented/notes.md"
+    rf_git add -A
+    rf_git commit -qm "notes on $side"
+    rf_git push -q origin "HEAD:refs/heads/$side"
+  done
+  rf_git push -q origin HEAD:refs/pull/7/head
+) >/dev/null 2>&1
+check "a lockfile and a file in conflict are told apart by name there too" \
+  '.status == 0 and (.out | contains("lockfile: '"$accented"'/pnpm-lock.yaml is now as on main")
+     and contains("in conflict: '"$accented"'/notes.md (resolve it in the worktree)"))' \
+  "$(rf_run fix-start.sh flakemetry --pr 7 --refresh)"
+printf 'chore: merge main\n\nmain moved on.\n' >"$rf_wt.md"
+check "and one left in conflict there is not pushed" \
+  '.status != 0 and (.out | contains("'"$accented"'/notes.md still has conflict markers: resolve it first"))' \
+  "$(rf_run update-fix-pr.sh flakemetry vite --dry-run)"
 rm -rf "$rf_dir"
 
 echo

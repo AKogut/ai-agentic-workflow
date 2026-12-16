@@ -102,7 +102,7 @@ if [ "$2" = --pr ]; then
     die "$base_branch at ${base:0:7} could not be merged into #$number, so nothing was started: $(tail -n 1 <<<"$merged")"
   fi
   lockfiles='[]' conflicts='[]'
-  unmerged="$(git -C "$worktree" diff --name-only --diff-filter=U)"
+  unmerged="$(kogut_paths "$worktree" diff --name-only --diff-filter=U)"
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     case "${path##*/}" in

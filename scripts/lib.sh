@@ -270,6 +270,17 @@ kogut_no_closing_keywords() {
   [ -z "$hit" ] || die "$text uses a closing keyword: '${hit#"${hit%%[[:alpha:]]*}"}' would close that issue or PR when it merges. Write \"Refs #N\", or say it without the keyword"
 }
 
+# The paths a git command lists, one per line, as they are on disk. Without -z
+# git quotes a name that has anything outside ASCII in it and spells it in octal
+# (".claude/agents/\303\251.md"), and a rule that looks for a directory at the
+# start of a path, or for a file name at its end, then misses it. Arguments: the
+# worktree, then the git command, one that takes -z.
+kogut_paths() {
+  local worktree="$1"
+  shift
+  git -C "$worktree" "$@" -z | LC_ALL=C tr '\0' '\n'
+}
+
 # Stages everything in a fix's worktree and checks it. The change must not be
 # empty, and it may touch .github/workflows/ only when $2 is true: a workflow
 # on a branch runs with the repository's secrets before review, so the owner
@@ -277,25 +288,26 @@ kogut_no_closing_keywords() {
 # .claude/agents/ or .claude/workflows/: the first says what an agent may run
 # without asking, the second which tools each agent has, and the third which
 # agents start and how many at once, kogut's own included, so only the owner
-# changes them, by hand. Then the changed lines and the text ($3)
+# changes them, by hand, in whatever case they are spelled: macOS opens
+# .Claude/Settings.json as the same file. Then the changed lines and the text ($3)
 # are scanned with gitleaks. The change is measured from the worktree's HEAD, or
 # from $4 when a refresh merged the PR's base into the worktree: then it is what
 # the PR holds against that base, because the base's own changes are not the
 # fix's to answer for.
 kogut_stage() {
-  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed owned leftover
+  local worktree="$1" workflows="$2" text="$3" from="${4:-HEAD}" changed added owned leftover
   git -C "$worktree" add -A
-  changed="$(git -C "$worktree" diff --cached --name-only --no-renames "$from")"
+  changed="$(kogut_paths "$worktree" diff --cached --name-only --no-renames "$from")"
   [ -n "$changed" ] || die "the fix changes nothing"
-  owned="$(grep -E '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
+  owned="$(LC_ALL=C grep -Ei '(^|/)\.claude/(settings(\.local)?\.json$|agents/|workflows/)' <<<"$changed" | head -n 1)" || true
   [ -z "$owned" ] || die "the fix changes $owned: what an agent may run is the owner's to set, by hand"
   # A copy that a merge tool, patch or an editor leaves beside a file is never
   # part of a fix: flakemetry #584 shipped a 339-line apps/docs/guide/cli.md.orig
   # that way. Deleting one is allowed, since that is how such a copy goes away.
-  leftover="$(git -C "$worktree" diff --cached --name-only --no-renames --diff-filter=d "$from" |
-    grep -E '\.(orig|rej|bak)$' | head -n 1)" || true
+  added="$(kogut_paths "$worktree" diff --cached --name-only --no-renames --diff-filter=d "$from")"
+  leftover="$(LC_ALL=C grep -E '\.(orig|rej|bak)$' <<<"$added" | head -n 1)" || true
   [ -z "$leftover" ] || die "the fix adds $leftover, a copy a merge, a patch or an editor left behind: remove it"
-  if grep -q '^\.github/workflows/' <<<"$changed"; then
+  if LC_ALL=C grep -q '^\.github/workflows/' <<<"$changed"; then
     [ "$workflows" = true ] || die "the fix changes .github/workflows/: pass --workflows"
   else
     [ "$workflows" = false ] || die "the fix changes no workflow: drop --workflows"
@@ -415,12 +427,12 @@ kogut_feature_state() {
 kogut_feature_size() {
   local worktree="$1" pr="${2:-}" from="${3:-HEAD}" stat lines files max_lines max_files
   [ -n "$pr" ] || pr='{}'
-  stat="$(git -C "$worktree" diff --cached --numstat --no-renames "$from")"
+  stat="$(kogut_paths "$worktree" diff --cached --numstat --no-renames "$from")"
   # shellcheck disable=SC2016 # these are jq's variables
   read -r lines files <<<"$(jq -Rrs --argjson pr "$pr" '
     def locked: test("(^|/)(package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock)$");
     def count: if . == "-" then 0 else tonumber end;
-    [split("\n")[] | select(. != "") | split("\t") | {lines: ((.[0] | count) + (.[1] | count)), path: .[2]} | select(.path | locked | not)] as $staged
+    [split("\n")[] | select(. != "") | split("\t") | {lines: ((.[0] | count) + (.[1] | count)), path: (.[2:] | join("\t"))} | select(.path | locked | not)] as $staged
     | [($pr.files // [])[] | select(.path | locked | not) | {lines: (.additions + .deletions), path}] as $held
     | "\([$staged[].lines, $held[].lines] | add // 0) \([$staged[].path, $held[].path] | unique | length)"' <<<"$stat")"
   max_lines="$(jq -r '.policy.feature.max_lines // 0' "$KOGUT_CONFIG")"
