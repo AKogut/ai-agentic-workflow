@@ -445,7 +445,9 @@ echo "run-workflow.sh: the workflow file and dispatch inputs"
 # PR #9 is open on kogut/xcode. gh serves the workflow file from RW_FILE, or
 # fails as RW_READ says, and keeps the body of a dispatch. With RW_SNAPSHOT the
 # collection is that snapshot instead, as signals.jq judges it, and gh lists
-# RW_RUNS as a workflow's runs on a PR's head.
+# RW_RUNS as a workflow's runs on a PR's head. RW_COOLDOWN is the cooldown of
+# PR #9, and RW_TIP the commit its branch is on by the time of the dispatch, or
+# "fail" for a tip GitHub does not give.
 rw_dir="$(mktemp -d)"
 mkdir "$rw_dir/bin" "$rw_dir/wf"
 cp -R scripts kogut.config.json "$rw_dir/"
@@ -465,7 +467,8 @@ echo '{"repos": [{"name": "mobile-task-manager-automation", "error": null, "defa
   "workflows_disabled": [],
   "dependabot_prs": [{"number": 5, "branch": "dependabot/npm_and_yarn/x", "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "checks": "red", "command": null, "retry": null, "timeline_unread": true, "in_cooldown": false}],
-  "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in_cooldown": false}]}]}'
+  "kogut_prs": [{"number": 9, "branch": "kogut/xcode", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "needs": "review",
+    "cooldown": '"${RW_COOLDOWN:-null}"'}]}]}'
 EOF
 cat >"$rw_dir/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -479,6 +482,9 @@ case "$*" in
     cat "$RW_FILE" ;;
   *"/pulls/"*"/files"*) echo app/package.json ;;
   *"/runs?head_sha="*) echo "${RW_RUNS:-[]}" ;;
+  *"/git/ref/heads/kogut/xcode"*)
+    [ "${RW_TIP:-}" != fail ] || { echo '{"message": "Server Error"}'; echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    echo "${RW_TIP:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
   *"/rerun-failed-jobs"*) ;;
   *"/dispatches"*) cat >"$RW_DIR/body" ;;
   *) echo "gh: unexpected $*" >&2; exit 1 ;;
@@ -562,6 +568,26 @@ check "on a PR's branch the file is read there, and the dispatch goes there" \
   '.status == 0 and (.body | fromjson) == {ref: "kogut/xcode", inputs: {runner: "macos-26"}}
    and (.gh | contains("contents/.github/workflows/ios.yml?ref=kogut/xcode"))' \
   "$(rw_run choice.yml dispatch --pr 9 --input runner=macos-26)"
+check "the tip of the PR's branch is the last thing read before the dispatch" \
+  '.status == 0 and ([.gh | split("\n")[] | select(. != "")][-2:]
+     | (.[0] | contains("/git/ref/heads/kogut/xcode")) and (.[1] | contains("/dispatches")))' \
+  "$(rw_run choice.yml dispatch --pr 9)"
+rw_moved=cccccccccccccccccccccccccccccccccccccccc
+for dry in '' ' --dry-run'; do
+  # shellcheck disable=SC2086 # the flag is split on purpose
+  check "a branch that moved since it was judged is not started: dispatch --pr$dry" \
+    "$refused"' and (.out | contains("#9: kogut/xcode moved from aaaaaaa to ccccccc since it was judged: nothing was started, run this again"))' \
+    "$(RW_TIP=$rw_moved rw_run choice.yml dispatch --pr 9$dry)"
+done
+check "nor is one whose tip could not be read" \
+  "$refused"' and (.out | contains("#9: the tip of kogut/xcode could not be read: nothing was started, try again"))' \
+  "$(RW_TIP=fail rw_run choice.yml dispatch --pr 9)"
+check "a kogut PR in the cooldown on what it locks is not started, and the refusal says until when" \
+  "$refused"' and (.out | contains("#9 is still in the cooldown on what it locks (until 2026-12-20T10:00:00Z; not dated: vite@8.0.0 was not read): a run on its branch has the repository'"'"'s secrets"))' \
+  "$(RW_COOLDOWN='{"held": true, "until": "2026-12-20T10:00:00Z", "unread": ["vite@8.0.0 was not read"]}' rw_run choice.yml dispatch --pr 9)"
+check "one whose cooldown is over is" \
+  '.status == 0 and (.body | fromjson) == {ref: "kogut/xcode"}' \
+  "$(RW_COOLDOWN='{"held": false, "until": null, "unread": []}' rw_run choice.yml dispatch --pr 9)"
 check "without inputs the body carries only the ref, and the default branch's file is not read" \
   '.status == 0 and (.body | fromjson) == {ref: "main"} and (.gh | contains("/contents/") | not)' \
   "$(rw_run choice.yml dispatch)"
