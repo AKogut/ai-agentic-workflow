@@ -53,6 +53,12 @@ def signatures: [
   # distribution server. Only a 5xx: a wrong version answers 404, and that is a bug.
   {name: "gradle-download-5xx", kind: "external", in: "errors",
    pattern: "^Exception in thread \"main\" java\\.io\\.IOException: Server returned HTTP response code: 5[0-9]{2} for URL: https://services\\.gradle\\.org/"},
+  # mobile Nightly E2E, 50017950373: Maven Central refused one request of the
+  # Gradle build with a 429, and the next Android build, half an hour later,
+  # passed. Only inside the failure Gradle reports: a 429 the build got past
+  # does not explain a job that failed later.
+  {name: "maven-central-429", kind: "external", in: "log",
+   pattern: "FAILURE: Build failed with an exception\\.(?:(?!\\nBUILD FAILED)[\\s\\S])*?\\n *> Could not (?:HEAD|GET) 'https://repo\\.maven\\.apache\\.org/maven2/[^'\\n]+'\\. Received status code 429 from server"},
   # mobile Nightly E2E, 42468767207 (ruby/setup-ruby), and restful Performance,
   # 42476973322 (grafana/setup-k6): a release download still answered 504 after
   # the action's own retries.
