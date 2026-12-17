@@ -1659,6 +1659,18 @@ check "a 5xx on a tool download reads as external, with or without the prefix" \
 check "a download refused with a 4xx is not an outage" \
   'all(.[]; . == {kind: "unknown", signature: null})' \
   "$(jq -cs . <<<"$(cause_of '{"jobs": [{"errors": ["Error: Unexpected HTTP response: 404"], "log": null}]}') $(cause_of '{"jobs": [{"errors": ["Exception in thread \"main\" java.io.IOException: Server returned HTTP response code: 403 for URL: https://services.gradle.org/distributions/gradle-9.3.1-bin.zip"], "log": null}]}')")"
+maven_head="               > Could not HEAD 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin/2.2.0/org.jetbrains.kotlin.jvm.gradle.plugin-2.2.0.jar'. Received status code"
+# gradle_job <the line that names the cause> [<text before the failure>] [<text after it>]
+gradle_job() {
+  jq -nc --arg cause "$1" --arg before "${2:-}" --arg after "${3:-}" '{jobs: [{errors: ["Process completed with exit code 1."],
+    log: "\($before)\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nCould not determine the dependencies of task \u0027:app:mergeReleaseNativeLibs\u0027.\n\($cause)\n\n* Try:\n> Run with --scan to get full insights.\n\nBUILD FAILED in 44s\n\($after)\n"}]}'
+}
+check "a 429 from Maven Central that fails a Gradle build reads as external, from the log" \
+  '. == {kind: "external", signature: "maven-central-429"}' \
+  "$(cause_of "$(gradle_job "$maven_head 429 from server: Too Many Requests")")"
+check "Maven Central answering 404, or a 429 outside the failure Gradle reports, is not an outage" \
+  'length == 3 and all(.[]; . == {kind: "unknown", signature: null})' \
+  "$(jq -cs . <<<"$(cause_of "$(gradle_job "$maven_head 404 from server: Not Found")") $(cause_of "$(gradle_job '> Compilation failed' "$maven_head 429 from server: Too Many Requests")") $(cause_of "$(gradle_job '> Compilation failed' '' "$maven_head 429 from server: Too Many Requests")")")"
 check "a 5xx from GitHub's API reads as external, from the log" \
   '. == {kind: "external", signature: "github-api-5xx"}' \
   "$(cause_of '{"jobs": [{"errors": ["Process completed with exit code 1."], "log": "2026-12-07T20:28:41.1Z GET https://api.github.com/repos/AKogut/ephemeral-k8s-test-envs/actions/runs/45208121833/jobs?per_page=100 failed: 502 {\n  \"message\": \"Server Error\"\n}\n"}]}')"
