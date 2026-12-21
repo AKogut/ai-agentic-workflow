@@ -34,13 +34,13 @@
 
 ## Results
 
-What kogut did from 30 Oct to 15 Dec 2026, as counted by `/kogut progress`:
+What kogut did from 30 Oct to 21 Dec 2026, as counted by `/kogut progress`:
 
-| **104** | **105** | **48** | **64** | **1013** |
+| **110** | **122** | **51** | **71** | **1047** |
 |:---:|:---:|:---:|:---:|:---:|
-| Dependabot PRs merged | fix and feature PRs opened, 104 merged on my approval | issues filed, 24 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
+| Dependabot PRs merged | fix and feature PRs opened, 121 merged on my approval | issues filed, 27 closed once the finding was gone | workflows watched across 7 repositories | policy checks on every PR |
 
-Over the same weeks 483 Dependabot alerts were closed across the seven repositories, by kogut's merges and fixes and by mine, and none is open.
+Over the same weeks 488 Dependabot alerts were closed across the seven repositories, by kogut's merges and fixes and by mine, and none is open.
 
 ## Highlights
 
@@ -54,7 +54,7 @@ Over the same weeks 483 Dependabot alerts were closed across the seven repositor
 
 ## Why
 
-Seven repositories, 64 workflows and a weekly stream of Dependabot PRs are more upkeep than one person keeps up with by hand. The costly failures are the quiet ones:
+Seven repositories, 71 workflows and a weekly stream of Dependabot PRs are more upkeep than one person keeps up with by hand. The costly failures are the quiet ones:
 
 - a scheduled workflow that GitHub switched off
 - a nightly report that has been red for a week
