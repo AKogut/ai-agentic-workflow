@@ -73,6 +73,7 @@ trap 'rm -rf "$tmp"' EXIT
 search_query='
   query($q: String!, $endCursor: String) {
     search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
+      issueCount
       pageInfo { hasNextPage endCursor }
       nodes {
         __typename
@@ -88,8 +89,33 @@ search_query='
       }
     }
   }'
+# GitHub returns only the first 1,000 results of a search and does not say that
+# it left the rest out, so a search that matches more fails instead of counting
+# short.
+search_limit=1000
 search() {
-  gh api graphql --paginate -f q="$1" -f query="$search_query" --jq '.data.search.nodes[]' | jq -s .
+  gh api graphql --paginate -f q="$1" -f query="$search_query" --jq ".data.search
+    | if .issueCount > $search_limit then error(\"a search matched \(.issueCount) results, and GitHub returns only $search_limit\") else .nodes[] end" |
+    jq -s .
+}
+
+# The PRs merged from one day to another, both included. A window that matches
+# more than a search returns is split in half until each part fits.
+merged_between() {
+  local q="user:$owner is:pr is:merged merged:$1..$2" total halves
+  # shellcheck disable=SC2016 # $q is a GraphQL variable
+  total="$(gh api graphql -f q="$q" -f query='query($q: String!) { search(query: $q, type: ISSUE, first: 1) { issueCount } }' \
+    --jq .data.search.issueCount)" || return 1
+  [[ "$total" =~ ^[0-9]+$ ]] || return 1
+  if [ "$total" -le "$search_limit" ] || [ "$1" = "$2" ]; then
+    search "$q"
+    return
+  fi
+  halves="$(jq -rn --arg from "$1" --arg to "$2" '
+    ([$from, $to] | map("\(.)T00:00:00Z" | fromdate) | (add / 2 / 86400 | floor) * 86400)
+    | [., . + 86400] | map(strftime("%Y-%m-%d")) | join(" ")')" || return 1
+  merged_between "$1" "${halves% *}" || return 1
+  merged_between "${halves#* }" "$2"
 }
 
 # Per repository: kogut's comments in the window, the commands to Dependabot
@@ -119,7 +145,7 @@ figures() {
 
 search "user:$owner author:app/$slug" >"$tmp/kogut.json" &
 kogut_pid=$!
-search "user:$owner is:pr is:merged merged:>=$since" >"$tmp/merged.json" &
+merged_between "$since" "$(jq -rn 'now | strftime("%Y-%m-%d")')" >"$tmp/merged.parts" &
 merged_pid=$!
 pids=()
 for r in "${repos[@]}"; do
@@ -128,6 +154,7 @@ for r in "${repos[@]}"; do
 done
 wait "$kogut_pid" || die "the search for kogut's PRs and issues failed"
 wait "$merged_pid" || die "the search for merged PRs failed"
+jq -s add "$tmp/merged.parts" >"$tmp/merged.json"
 for pid in "${pids[@]}"; do wait "$pid" || die "collecting a repository's comments and alerts failed"; done
 
 for r in "${repos[@]}"; do cat "$tmp/$r.figures.json"; done | jq -s . >"$tmp/figures.json"
