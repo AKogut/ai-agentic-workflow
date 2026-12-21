@@ -427,6 +427,30 @@ ls_check "a group across several directories names none, so it may be the other 
 check "the same update in several PRs is no split" '[pr("delta"; 19, 20, 24) | .moves_with] == [[], [], []]'
 ls_check "the scheduled job keeps a split PR out, with the gate's reason" \
   'pr("one"; 588).auto_merge | (.eligible | not) and any(.why[]; startswith("not ready: lockstep update split across PRs"))'
+split_of() { # an ecosystem, then titles or packages of a group, one PR each from #50
+  jq --arg eco "$1" --argjson names "$(jq -cn '$ARGS.positional' --args "${@:2}")" '.repos[0].prs |= (
+      (.[] | select(.number == 10)) as $base
+      | [$names | to_entries[] | $base + {number: (50 + .key), headRefName: "dependabot/\($eco)/pr-\(50 + .key)"}
+          + (if .value | startswith("group ") then (.value | split(" ")[1:]) as $p
+             | {title: "ci: bump the actions group with \($p | length) updates", body: ($p | map("Updates `\(.)` from 4.39.5 to 4.39.6\n") | join(""))}
+             else {title: "ci: bump \(.value)", body: ""} end)])' "$ls_fixture" |
+    KOGUT_NOW=2026-10-30T12:00:00Z jq -f scripts/signals.jq
+}
+check "two actions of one repository taken to one version in two PRs block both" \
+  '[pr("one"; 50, 51) | [.moves_with, .ready_to_merge]] == [[[51], false], [[50], false]]
+   and pr("one"; 50).blockers
+     == ["lockstep update split across PRs (github/codeql-action/analyze and github/codeql-action/init to 4.39.6): take it together with #51"]' \
+  "$(split_of github_actions 'github/codeql-action/init from 4.39.5 to 4.39.6' 'group github/codeql-action/analyze actions/checkout')"
+check "a group that carries both of them is whole" \
+  'pr("one"; 50) | .moves_with == [] and .ready_to_merge' \
+  "$(split_of github_actions 'group github/codeql-action/init github/codeql-action/analyze')"
+check "actions of two repositories of one owner tie nothing, nor do two versions of one repository's" \
+  '[pr("one"; 50, 51, 52, 53) | .moves_with == [] and .ready_to_merge] == [true, true, true, true]' \
+  "$(split_of github_actions 'actions/upload-artifact from 7.0.0 to 7.0.1' 'actions/download-artifact from 7.0.0 to 7.0.1' \
+    'github/codeql-action/init from 4.39.5 to 4.39.6' 'github/codeql-action/analyze from 4.39.4 to 4.39.5')"
+check "images whose names share a path are not one release" \
+  '[pr("one"; 50, 51) | .moves_with == [] and .ready_to_merge] == [true, true]' \
+  "$(split_of docker 'ghcr.io/example/api from 1.2.0 to 1.2.1' 'ghcr.io/example/web from 1.2.0 to 1.2.1')"
 check "only Dependabot's PRs count: the owner's PR with the other half splits nothing" \
   'pr("one"; 588) | .moves_with == [] and .ready_to_merge' \
   "$(jq '.repos[0].prs |= map(if .number == 590 then .author.login = "example" else . end)' "$ls_fixture" |
@@ -2049,7 +2073,9 @@ rm -rf "$size_dir"
 
 # What lib.sh asks GitHub about an issue, with the reads that match RD_FAIL
 # failing as gh fails: GitHub's error on stdout, after a first page of comments.
-# The helpers are called as the scripts call them, inside $(...).
+# The helpers are called as the scripts call them, inside $(...). RD_EVENTS are
+# the pages of the issue's events, of which gh gives the first alone unless it
+# is asked for every one.
 rd_dir="$(mktemp -d)"
 mkdir "$rd_dir/bin"
 cat >"$rd_dir/bin/gh" <<'EOF'
@@ -2063,6 +2089,14 @@ case "$*" in
 esac
 case "$*" in
   "api repos/"*"/issues/4") echo '{"state": "open", "labels": [{"name": "kogut-task"}, {"name": "kogut-feature"}], "user": {"login": "x"}, "body": ""}' ;;
+  *"/events?"*)
+    filter=. prev="" pages=1
+    for arg in "$@"; do
+      [ "$prev" != --jq ] || filter="$arg"
+      [ "$arg" != --paginate ] || pages=100
+      prev="$arg"
+    done
+    jq -rc ".[:$pages][] | $filter" <<<"${RD_EVENTS:-[]}" ;;
   "pr list "*) echo '[]' ;;
 esac
 EOF
@@ -2078,6 +2112,18 @@ check "an issue GitHub did not give is not taken for a closed one" \
 check "nor are its events taken for a label somebody else added" \
   'contains("who labelled #4 could not be read: try again") and (contains("not by the owner") or contains("went on") | not)' \
   "$(read_of '*/events?*' kogut_task_check o/flakemetry 4)"
+rd_pages() { # who added the label on the first page of events, then who did on the second
+  jq -cn --arg first "$1" --arg second "$2" 'def labelled($who; $at): if $who == "" then empty
+      else {event: "labeled", label: {name: "kogut-task"}, actor: {login: $who}, created_at: $at} end;
+    [[labelled($first; "2026-11-01T10:00:00Z"), {event: "subscribed", actor: {login: "x"}, created_at: "2026-11-01T11:00:00Z"}],
+     [labelled($second; "2026-11-02T10:00:00Z")]]'
+}
+rd_owner="$(jq -r '.owner' kogut.config.json)"
+check "the owner's label counts when it is past the first page of events" \
+  '. == "went on: task\n"' "$(RD_EVENTS="$(rd_pages "" "$rd_owner")" read_of '' kogut_task_check o/flakemetry 4)"
+check "and an older label of the owner's does not cover a later one somebody else added" \
+  'contains("#4 was labelled kogut-task by stranger, not by the owner") and (contains("went on") | not)' \
+  "$(RD_EVENTS="$(rd_pages "$rd_owner" stranger)" read_of '' kogut_task_check o/flakemetry 4)"
 check "a feature request GitHub did not give is not taken for a closed one" \
   'contains("#4 could not be read: try again") and (contains("is not open") or contains("went on") | not)' \
   "$(read_of '*/issues/4' kogut_feature_state o/flakemetry flakemetry 4)"
@@ -3605,7 +3651,13 @@ case "$*" in
       refuse 404 "Could not resolve to a PullRequest with the number of $3." ;;
   # kogut's PRs with their timelines, as many as --limit lets through, as GitHub does.
   "pr list"*"--author"*) jq -c --argjson l "${limit:-30}" '(.responses.kogut_prs // [])[:$l]' "$FIXTURE" ;;
+  "issue list"*"--label kogut-task"*) jq -c '.responses.tasks // []' "$FIXTURE" ;;
   "issue list"*) answer list ;;
+  # The first page of an issue's events, or every one when asked, each filtered on its own.
+  *"/issues/"*"/events?"*)
+    pages=1
+    case " $* " in *" --paginate "*) pages=100 ;; esac
+    jq -rc "(.responses.event_pages // [])[:$pages][] | ${filter:-.}" "$FIXTURE" ;;
   "pr list"*) if jq -e '.responses.prs' "$FIXTURE" >/dev/null; then answer prs; else answer list; fi ;;
   "api repos/"*) if app; then answer repo_as_app; else answer repo; fi ;;
   *) refuse 404 "Not Found" ;;
@@ -3689,6 +3741,12 @@ check "collect.sh lists the refusals once, then reads on every branch the runs o
        created_at: "2026-11-11T10:00:00Z", head_branch: "dependabot/npm_and_yarn/a", url: "https://github.com/example/flakemetry/actions/runs/51"})
    and (calls("status=startup_failure") | length) == 1
    and (calls("/runs?per_page=") | length == 1 and (.[0] | contains("/workflows/1/runs?per_page=")))' "$ra_owner"
+check "collect.sh reads who labelled a task from every page of its events" \
+  '.state.repos[0].tasks | map({number, labeled}) == [{number: 4, labeled: [
+     {actor: "example", at: "2026-11-01T10:00:00Z"}, {actor: "stranger", at: "2026-11-02T10:00:00Z"}]}]' \
+  "$(nc_collect 'def labelled($who; $at): {event: "labeled", label: {name: "kogut-task"}, actor: {login: $who}, created_at: $at};
+    .responses.tasks = [{number: 4, title: "a task", body: "", author: {login: "example"}, url: "https://example.com/4", comments: []}]
+    | .responses.event_pages = [[labelled("example"; "2026-11-01T10:00:00Z"), {event: "closed"}], [labelled("stranger"; "2026-11-02T10:00:00Z")]]')"
 check "and the signals find the workflow GitHub refuses to start" \
   '.repos[0].ci_startup.workflows | length == 1 and (.[0] | del(.held) == {id: 1, name: "CI", path: ".github/workflows/ci.yml",
      action: null, streak: 2, of_runs: 3, since: "2026-11-10T10:00:00Z", last_started_at: "2026-11-09T10:00:00Z",

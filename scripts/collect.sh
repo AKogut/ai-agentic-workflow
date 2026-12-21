@@ -850,14 +850,15 @@ collect_repo() {
 
   # Tasks: open issues labelled kogut-task, with who added the label (only the
   # owner can hand kogut work) and their comments, which show whether kogut
-  # has answered.
+  # has answered. The latest label decides, and GitHub gives the oldest events
+  # first, so every page is read.
   gh issue list -R "$full" --state open --label kogut-task --limit 20 \
     --json number,title,body,author,url,comments >"$dir/tasks.json"
   local n
   for n in $(jq -r '.[].number' "$dir/tasks.json"); do
-    gh api "repos/$full/issues/$n/events?per_page=100" \
-      --jq '[.[] | select(.event == "labeled" and .label.name == "kogut-task") | {actor: .actor.login, at: .created_at}]' \
-      >"$dir/task-$n.json"
+    gh api --paginate "repos/$full/issues/$n/events?per_page=100" \
+      --jq '.[] | select(.event == "labeled" and .label.name == "kogut-task") | {actor: .actor.login, at: .created_at}' |
+      jq -s . >"$dir/task-$n.json"
     jq --argjson n "$n" --slurpfile labeled "$dir/task-$n.json" \
       'map(if .number == $n then . + {labeled: $labeled[0]} else . end)' \
       "$dir/tasks.json" >"$dir/tasks.tmp" && mv "$dir/tasks.tmp" "$dir/tasks.json"

@@ -460,7 +460,7 @@ kogut_api_commit() {
 # set -e, and gh prints GitHub's error where the answer goes, so a read that
 # fails stops here rather than pass for an issue that is closed.
 kogut_task_check() {
-  local full="$1" number="$2" issue actor
+  local full="$1" number="$2" issue events actor
   issue="$(gh api "repos/$full/issues/$number")" || die "#$number could not be read: try again"
   [ "$(jq -r '.state' <<<"$issue")" = open ] || die "#$number is not open"
   jq -e '.pull_request == null' <<<"$issue" >/dev/null || die "#$number is a PR, not an issue"
@@ -470,9 +470,12 @@ kogut_task_check() {
     return
   fi
   jq -e 'any(.labels[]; .name == "kogut-task")' <<<"$issue" >/dev/null || die "#$number is not labelled kogut-task"
-  actor="$(gh api "repos/$full/issues/$number/events?per_page=100" \
-    --jq '[.[] | select(.event == "labeled" and .label.name == "kogut-task")] | sort_by(.created_at) | last | .actor.login')" ||
+  # Every page: GitHub gives the oldest events first, so the latest label of an
+  # issue with more than 100 of them is not on the first one.
+  events="$(gh api --paginate "repos/$full/issues/$number/events?per_page=100" --jq '.[]' | jq -s .)" ||
     die "who labelled #$number could not be read: try again"
+  actor="$(jq -r '[.[] | select(.event == "labeled" and .label.name == "kogut-task")]
+    | sort_by(.created_at) | last | .actor.login' <<<"$events")"
   [ "$actor" = "$(kogut_owner)" ] || die "#$number was labelled kogut-task by $actor, not by the owner"
   if jq -e '(.body // "") | contains("<!-- kogut-finding:")' <<<"$issue" >/dev/null; then echo finding; else echo task; fi
 }
