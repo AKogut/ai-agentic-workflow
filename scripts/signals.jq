@@ -146,8 +146,13 @@ def carried: if .bump then [.bump] else .updates end;
 # each package on its own and two of them can reach one version by chance. Only
 # a name npm would publish has one, and split_lockstep takes only a plain
 # version, so a blocker that names packages carries no other text into a report.
-def lockstep_family:
-  if startswith("@types/") then null
+# The actions of one repository are released with it, so in a PR that updates
+# actions ($actions) the family is the repository: github/codeql-action for its
+# /init and its /analyze. An image's name has slashes too, and ghcr.io/x/a says
+# nothing about ghcr.io/x/b, so only such a PR is read this way.
+def lockstep_family($actions):
+  if $actions then ([capture("^(?<repo>[A-Za-z0-9_-]+/[A-Za-z0-9._-]+)(/[A-Za-z0-9._/-]+)?$")] | first | .repo)
+  elif startswith("@types/") then null
   elif test("^@[a-z0-9][a-z0-9._~-]*/[a-z0-9][a-z0-9._~-]*$") then .[1:] | split("/")[0]
   elif test("^[a-z0-9][a-z0-9._~-]*$") then .
   else null end;
@@ -464,8 +469,10 @@ def split_majors:
 # be the other half in any of them. A release split_majors already ties to
 # every one of those PRs gets no second blocker that says the same.
 def split_lockstep:
-  ([.[] | . as $pr | carried[]
-     | (.package | lockstep_family) as $f
+  ([.[] | . as $pr
+     | (($pr.branch // "") | startswith("dependabot/github_actions/")) as $actions
+     | carried[]
+     | (.package | lockstep_family($actions)) as $f
      | select($f != null and (.to | test("^[0-9][0-9A-Za-z.+-]*$")))
      | {number: $pr.number, directory: $pr.directory, family: $f, to, package}]
    | group_by([.number, .family, .to])

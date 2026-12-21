@@ -75,7 +75,7 @@ Most of these rules are enforced in code, and the rest are the owner's decisions
 - A fix for a critical or high alert (`policy.cooldown_skip_severity`) lifts the cooldown for the packages that fix it and no other blocker; the rest of its group waits (10, 54). A group across several directories names none, so it neither fixes nor covers an alert (10).
 - A group with an update whose versions could not be read is blocked, however small its other updates are (54).
 - A major is a merge call of its own, with `--major` (4). An image moved to a new digest of the same tag merges without it, but an action or a submodule moved from one commit to another stays blocked, since that can be any code (49).
-- Two PRs that take one package family to one version hold each other, so neither lands half a release (40).
+- Two PRs that take one package family, or the actions of one repository, to one version hold each other, so neither lands half a release (40).
 - The unattended tier takes no digest and no security update, and one PR per repository a day, the cap the owner set (19, 49). It waits until CI has judged the default branch's head (54).
 - A command to Dependabot goes out once per head commit, and only the one `signals.jq` names (11).
 
