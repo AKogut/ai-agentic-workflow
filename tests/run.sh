@@ -4505,6 +4505,17 @@ kogut_app_read_token() {
 EOF
 # shellcheck disable=SC2016 # the script expands these when it runs
 printf '#!/usr/bin/env bash\necho "${GH_TOKEN:-no-token} $(tr "\\n" " " <<<"$*")" >>"$PG_LOG"\n' >"$pg_dir/bin/gh"
+# Without PG_MERGED no search matches anything. It lists the days PRs merged on,
+# and a search then answers as GitHub's does: everything it matched in issueCount,
+# and no more than the first 1,000 of it in nodes.
+cat >>"$pg_dir/bin/gh" <<'EOF'
+case "$*" in *"search(query"*) ;; *) exit 0 ;; esac
+jq -n --arg args "$*" --argjson days "${PG_MERGED:-[]}" '
+  ($args | capture("merged:(?<from>[0-9-]{10})\\.\\.(?<to>[0-9-]{10})") // null) as $w
+  | [if $w then $days[] | select(. >= $w.from and . <= $w.to) else empty end]
+  | {data: {search: {issueCount: length, nodes: [.[0:1000][] | {__typename: "PullRequest", mergedAt: "\(.)T09:00:00Z",
+      repository: {name: "flakemetry"}, author: {login: "dependabot"}, mergedBy: {login: "kogut-agent"}}]}}}' | jq -c "${!#}"
+EOF
 chmod +x "$pg_dir/bin/gh"
 pg_run() { # pg_run <read_as> [argument ...]: {status, out, err, log}
   local as="$1" status=0
@@ -4538,6 +4549,14 @@ check "reading as the owner counts every repository, as before" \
   '.status == 0 and .err == "" and (.out | contains("| ai-agentic-workflow |") and (contains("Not counted") | not))
      and (.log | length > 0 and all(startswith("no-token ")))
      and ([.out | scan("(?m)^\\| [a-z0-9-]+ \\|")] | length) == '"$pg_others"' + 1' "$(pg_run owner)"
+# 2,500 merges over 25 days, 100 a day: more than one search returns.
+pg_many="$(PG_MERGED="$(jq -nc '[range(1; 26) as $d | range(100) | "2026-10-\(if $d < 10 then "0" else "" end)\($d)"]')" \
+  pg_run owner --json --since 2026-10-01)"
+check "a window with more merges than a search returns is split, and each merge counts once" \
+  '.status == 0 and (.out | fromjson | .totals.kogut.merged == 2500)' "$pg_many"
+check "a day with more merges than a search returns fails the run instead of counting short" \
+  '.status != 0 and .out == "" and (.err | contains("matched 1001 results") and contains("the search for merged PRs failed"))' \
+  "$(PG_MERGED="$(jq -nc '[range(1001) | "2026-10-05"]')" pg_run owner --json --since 2026-10-01)"
 rm -rf "$pg_dir"
 
 echo
